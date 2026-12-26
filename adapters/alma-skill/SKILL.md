@@ -23,7 +23,7 @@ description: Turn Alma's built-in Browser side pane into PaperPane — a format-
 3. **原地审批落盘**：侧栏在目标段落下方直接浮出合并单卡红绿 Diff（或新旧图并排对比），由用户点击 `✓ 采纳修改` / `✕ 不修改` / `↩ 打回重改` 原子落盘并自动拍改前历史快照。
 4. **外部重编/整段替换的例外与失效锚点清理**：仅当用户明确要求「直接写文件 / 整节起草 / 全篇重编」或涉及增删独立公式表/大幅结构重构时，才允许直接编辑或重编原文件；大幅改动前必须先调用 `create_snapshot(file_path, source="pre_ai", note="...")` 留档。**重编或整段替换后必须立即调用 MCP `clear_stale_proposals(file_path)`（或单条 `dismiss_proposal(proposal_id)`）**，通知运行中的侧栏同步清理失效的 `pending_review` 提案及孤儿 `review` 标签（也支持用户在侧栏审阅浮层点击 `🧹 清理失效锚点` 一键清理），根治「未找到锚点，原文可能已被编辑」与磁盘/内存不同步问题。
 
-## 3. 多处标注并发改稿、原生 `.docx` 操作与 16 个 MCP 工具
+## 3. 多处标注并发改稿、原生 `.docx` 操作与 17 个 MCP 工具
 - **批量读取待改队列**：调用 `list_revision_queue(file_path?)` 读取全部待改段落（`B1...`）、待改插图（`F1...`）及上一轮退回意见，按条提交 `submit_revision_proposal`（`list_proposals` 查反馈、`reply_proposal_feedback(proposal_id, message)` 补充澄清），供用户在右侧极简审阅刻度条逐条验收；失效提案调用 `dismiss_proposal(proposal_id)` 或 `clear_stale_proposals(file_path)` 清理。
 - **原生 Word（`.docx`）无损改写**：仅获明确直写授权时使用 `read_docx_blocks` → `patch_docx_block`（自动保留页眉页脚、自动目录、书签与原生 OMML 公式，且严禁重排 `⟦公式k⟧` 原始编号；支持按模板 `enforce_spec` 与 `apply_format_spec_to_docx`）。
-- **版本时光机与标注管理（共 16 个 MCP 工具）**：覆盖 `open_in_preview`、`list_figure_tags`、`update_figure_tag`、`list_block_tags`、`update_block_tag`、`create_snapshot`、`list_history`、`read_docx_blocks`、`patch_docx_block`、`apply_format_spec_to_docx`、`list_revision_queue`、`submit_revision_proposal`、`list_proposals`、`reply_proposal_feedback`、`dismiss_proposal`、`clear_stale_proposals`。
+- **版本时光机与标注管理（共 17 个 MCP 工具）**：覆盖 `open_in_preview`、`list_figure_tags`、`update_figure_tag`、`list_block_tags`、`update_block_tag`、`create_snapshot`、`list_history`、`read_docx_blocks`、`patch_docx_block`、`apply_format_spec_to_docx`、`list_revision_queue`、`submit_revision_proposal`、`list_proposals`、`reply_proposal_feedback`、`dismiss_proposal`、`clear_stale_proposals`、`get_active_context`（实时读取用户当前打开论文、划选正文及精确块定位）。

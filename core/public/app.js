@@ -150,65 +150,252 @@
   }
 
   let activePaperSelection = '';
+  let activeSelectionBlock = null;
+  let lastPostedContextSig = '';
+  let contextSyncInFlight = false;
+  let contextSyncPending = false;
+  let contextSyncGen = 0;
+  let contextSyncTimer = null;
+  let lastViewportBlockIdx = -1;
+  let lastEditingBlockIdx = -1;
 
-  function emitCodexContextUpdate(selection = undefined) {
-    if (!isCodexAppHost()) return;
-    if (selection !== undefined) activePaperSelection = String(selection || '').trim().slice(0, 1200);
-    const openBlocks = Object.values(state.blockTags || {}).filter((t) => t && t.status && t.status !== 'done').length;
-    const openFigures = (state.figureTagItems || []).filter((t) => t && t.status && t.status !== 'done').length;
-    const pendingProposals = (state.proposals || []).filter((p) => p && p.status === 'pending_review').length;
-    const ctxPayload = {
+  function invalidateContextSyncCache() {
+    lastPostedContextSig = '';
+    contextSyncGen += 1;
+  }
+
+  function resolveContextHost() {
+    if (isCodexAppHost()) return 'codex-app';
+    const raw = String(state.hostMode || window.__WORD_PREVIEW_HOST__ || '').trim();
+    if (raw && raw !== 'standalone') return raw;
+    if (window.__ANTIGRAVITY_SIDECAR_CONFIG__) return 'agy';
+    return raw || 'standalone';
+  }
+
+  function isSameBlockContext(a, b) {
+    if (a === b) return true;
+    if (!a || !b) return false;
+    return a.idx === b.idx
+      && a.bodyIndex === b.bodyIndex
+      && a.anchor === b.anchor
+      && a.blockType === b.blockType
+      && a.startLine === b.startLine
+      && a.endLine === b.endLine
+      && a.raw === b.raw;
+  }
+
+  function buildContextCounts() {
+    const openBlockCount = Object.values(state.blockTags || {}).filter((t) => t && t.status && t.status !== 'done').length;
+    const openFigureCount = (state.figureTagItems || []).filter((t) => t && t.status && t.status !== 'done').length;
+    const pendingProposalCount = (state.proposals || []).filter((p) => p && p.status === 'pending_review').length;
+    return { openBlockCount, openFigureCount, pendingProposalCount };
+  }
+
+  function buildFullContextPayload() {
+    const { openBlockCount, openFigureCount, pendingProposalCount } = buildContextCounts();
+    const inPaper = Boolean(state.filePath && state.mode === 'paper');
+    const editingBlock = (inPaper && paperEditor && typeof paperEditor.getEditingBlockContext === 'function')
+      ? paperEditor.getEditingBlockContext()
+      : null;
+    const viewportBlock = (inPaper && paperEditor && typeof paperEditor.getViewportBlockContext === 'function')
+      ? paperEditor.getViewportBlockContext()
+      : null;
+    lastEditingBlockIdx = editingBlock ? editingBlock.idx : -1;
+    lastViewportBlockIdx = viewportBlock ? viewportBlock.idx : -1;
+    const selection = inPaper ? activePaperSelection : '';
+    const selectionBlock = (inPaper && selection) ? (activeSelectionBlock || null) : null;
+    return {
       filePath: state.filePath || '',
       fileName: state.filePath ? baseName(state.filePath) : '',
-      openBlockCount: openBlocks,
-      openFigureCount: openFigures,
-      pendingProposalCount: pendingProposals,
-      selection: activePaperSelection,
+      docKind: state.filePath ? (state.docKind || 'md') : '',
+      mode: state.mode || 'welcome',
+      selection,
+      selectionBlock,
+      editingBlock,
+      viewportBlock,
+      openBlockCount,
+      openFigureCount,
+      pendingProposalCount,
+      host: resolveContextHost(),
     };
-    const bridge = getCodexBridge();
-    if (bridge && typeof bridge.updateModelContext === 'function') {
-      bridge.updateModelContext(ctxPayload);
+  }
+
+  function postLiveContextNow() {
+    if (contextSyncInFlight) {
+      contextSyncPending = true;
       return;
     }
-    postToHostParent({ type: 'mdwp:context-update', ...ctxPayload });
+    const payload = buildFullContextPayload();
+    const sig = JSON.stringify(payload);
+    if (sig === lastPostedContextSig) return;
+    const myGen = contextSyncGen;
+    contextSyncInFlight = true;
+    contextSyncPending = false;
+    const headers = { 'Content-Type': 'application/json' };
+    if (!(window.sidecar && typeof window.sidecar.fetch === 'function')) {
+      const tok = resolveClientToken();
+      if (tok) headers['X-Sidecar-Token'] = tok;
+    }
+    Promise.resolve(getFetcher()('/api/context', {
+      method: 'POST',
+      headers,
+      body: sig,
+    })).then((resp) => {
+      if (resp && resp.ok && myGen === contextSyncGen) {
+        lastPostedContextSig = sig;
+      }
+    }).catch(() => {}).finally(() => {
+      contextSyncInFlight = false;
+      if (contextSyncPending) {
+        contextSyncPending = false;
+        postLiveContextNow();
+      }
+    });
+  }
+
+  function scheduleContextSync(delayMs = 180) {
+    const effDelay = isCodexNativeRpc() ? Math.max(delayMs, 300) : delayMs;
+    clearTimeout(contextSyncTimer);
+    contextSyncTimer = setTimeout(() => {
+      contextSyncTimer = null;
+      postLiveContextNow();
+    }, effDelay);
+  }
+
+  function emitCodexContextUpdate(selection = undefined, selectionBlock = undefined) {
+    if (selection !== undefined) {
+      activePaperSelection = String(selection || '').trim().slice(0, 2400);
+      if (selectionBlock !== undefined) {
+        activeSelectionBlock = activePaperSelection ? (selectionBlock || null) : null;
+      } else if (!activePaperSelection) {
+        activeSelectionBlock = null;
+      }
+    }
+    if (!state.filePath || state.mode !== 'paper') {
+      activePaperSelection = '';
+      activeSelectionBlock = null;
+    }
+    if (isCodexAppHost()) {
+      const { openBlockCount, openFigureCount, pendingProposalCount } = buildContextCounts();
+      const ctxPayload = {
+        filePath: state.filePath || '',
+        fileName: state.filePath ? baseName(state.filePath) : '',
+        openBlockCount,
+        openFigureCount,
+        pendingProposalCount,
+        selection: activePaperSelection.slice(0, 1200),
+      };
+      const bridge = getCodexBridge();
+      if (bridge && typeof bridge.updateModelContext === 'function') {
+        bridge.updateModelContext(ctxPayload);
+      } else {
+        postToHostParent({ type: 'mdwp:context-update', ...ctxPayload });
+      }
+    }
+    scheduleContextSync(180);
   }
 
   function bindCodexSelectionSync() {
-    if (!isCodexAppHost()) return;
     let selTimer = null;
-    document.addEventListener('selectionchange', () => {
+    const excludeSel = 'button, input, textarea, select, [contenteditable="true"], .be-wysiwyg-wrap, .wys-math-pop, .paper-page-break, .paper-page-badge, .prop-review-card, .blk-tag-banner, .fig-tag-banner, .block-editor-box';
+
+    const syncSelectionNow = () => {
+      if (!state.filePath || state.mode !== 'paper') {
+        if (activePaperSelection || activeSelectionBlock) emitCodexContextUpdate('', null);
+        return;
+      }
+      const sheet = $('paperSheet');
+      const sel = window.getSelection ? window.getSelection() : null;
+      if (!sheet || !sel || sel.isCollapsed || !sel.rangeCount) {
+        if (!document.hasFocus()) return;
+        if (activePaperSelection || activeSelectionBlock) emitCodexContextUpdate('', null);
+        return;
+      }
+      const anchorNode = sel.anchorNode;
+      const focusNode = sel.focusNode;
+      const inSheet = anchorNode && focusNode && sheet.contains(anchorNode) && sheet.contains(focusNode);
+      if (!inSheet) {
+        if (!document.hasFocus()) return;
+        if (activePaperSelection || activeSelectionBlock) emitCodexContextUpdate('', null);
+        return;
+      }
+      const anchorEl = anchorNode.nodeType === 1 ? anchorNode : anchorNode.parentElement;
+      const focusEl = focusNode.nodeType === 1 ? focusNode : focusNode.parentElement;
+      if (
+        (anchorEl && (anchorEl.isContentEditable || (anchorEl.closest && anchorEl.closest(excludeSel))))
+        || (focusEl && (focusEl.isContentEditable || (focusEl.closest && focusEl.closest(excludeSel))))
+      ) {
+        if (!document.hasFocus()) return;
+        if (activePaperSelection || activeSelectionBlock) emitCodexContextUpdate('', null);
+        return;
+      }
+      const txt = String(sel.toString() || '').replace(/\s+/g, ' ').trim().slice(0, 2400);
+      if (!txt) {
+        if (!document.hasFocus()) return;
+        if (activePaperSelection || activeSelectionBlock) emitCodexContextUpdate('', null);
+        return;
+      }
+      const selBlock = (paperEditor && typeof paperEditor.getBlockContextAt === 'function')
+        ? (paperEditor.getBlockContextAt(anchorEl) || paperEditor.getBlockContextAt(focusEl) || null)
+        : null;
+      if (txt !== activePaperSelection || !isSameBlockContext(selBlock, activeSelectionBlock)) {
+        emitCodexContextUpdate(txt, selBlock);
+      }
+    };
+
+    const scheduleSelectionSync = (delayMs = 200) => {
       clearTimeout(selTimer);
       selTimer = setTimeout(() => {
-        if (!state.filePath || state.mode !== 'paper') {
-          if (activePaperSelection) emitCodexContextUpdate('');
-          return;
+        selTimer = null;
+        syncSelectionNow();
+      }, delayMs);
+    };
+
+    document.addEventListener('selectionchange', () => {
+      scheduleSelectionSync(200);
+    });
+
+    const sheetEl = $('paperSheet');
+    if (sheetEl) {
+      sheetEl.addEventListener('mouseup', () => {
+        scheduleSelectionSync(30);
+      });
+      sheetEl.addEventListener('dblclick', () => {
+        if (state.filePath && state.mode === 'paper') {
+          setTimeout(() => {
+            if (paperEditor && paperEditor.isEditing && paperEditor.isEditing()) {
+              scheduleContextSync(180);
+            }
+          }, 30);
         }
-        const sheet = $('paperSheet');
-        const sel = window.getSelection ? window.getSelection() : null;
-        if (!sheet || !sel || sel.isCollapsed || !sel.rangeCount) {
-          if (activePaperSelection) emitCodexContextUpdate('');
-          return;
+      });
+      sheetEl.addEventListener('focusin', () => {
+        if (state.filePath && state.mode === 'paper') scheduleContextSync(180);
+      });
+      sheetEl.addEventListener('focusout', () => {
+        if (state.filePath && state.mode === 'paper') scheduleContextSync(220);
+      });
+      sheetEl.addEventListener('input', () => {
+        if (state.filePath && state.mode === 'paper' && paperEditor && paperEditor.isEditing && paperEditor.isEditing()) {
+          scheduleContextSync(450);
         }
-        const anchorNode = sel.anchorNode;
-        const focusNode = sel.focusNode;
-        const inSheet = anchorNode && focusNode && sheet.contains(anchorNode) && sheet.contains(focusNode);
-        if (!inSheet) {
-          if (activePaperSelection) emitCodexContextUpdate('');
-          return;
-        }
-        const excludeSel = 'button, input, textarea, select, [contenteditable="true"], .be-wysiwyg-wrap, .wys-math-pop, .paper-page-break, .paper-page-badge, .prop-review-card, .blk-tag-banner, .fig-tag-banner, .block-editor-box';
-        const anchorEl = anchorNode.nodeType === 1 ? anchorNode : anchorNode.parentElement;
-        const focusEl = focusNode.nodeType === 1 ? focusNode : focusNode.parentElement;
-        if (
-          (anchorEl && (anchorEl.isContentEditable || (anchorEl.closest && anchorEl.closest(excludeSel))))
-          || (focusEl && (focusEl.isContentEditable || (focusEl.closest && focusEl.closest(excludeSel))))
-        ) {
-          if (activePaperSelection) emitCodexContextUpdate('');
-          return;
-        }
-        const txt = String(sel.toString() || '').replace(/\s+/g, ' ').trim().slice(0, 1200);
-        if (txt !== activePaperSelection) emitCodexContextUpdate(txt);
-      }, 260);
+      });
+    }
+
+    const syncIfEditingChanged = () => {
+      if (!state.filePath || state.mode !== 'paper') return;
+      const nowEditing = Boolean(paperEditor && paperEditor.isEditing && paperEditor.isEditing());
+      if (nowEditing || lastEditingBlockIdx >= 0) {
+        scheduleContextSync(180);
+      }
+    };
+    document.addEventListener('mouseup', () => {
+      if (lastEditingBlockIdx >= 0) setTimeout(syncIfEditingChanged, 30);
+    });
+    document.addEventListener('keyup', (e) => {
+      if (lastEditingBlockIdx >= 0 && (e.key === 'Escape' || e.key === 'Enter')) {
+        setTimeout(syncIfEditingChanged, 30);
+      }
     });
   }
 
@@ -1075,6 +1262,13 @@
       if (state.filePath) outlineRail.refresh();
       else outlineRail.clear();
     }
+    if (mode !== 'paper') {
+      activePaperSelection = '';
+      activeSelectionBlock = null;
+      lastViewportBlockIdx = -1;
+    }
+    if (prevMode !== mode) emitCodexContextUpdate();
+    else scheduleContextSync(180);
     if (pendingPluginReload) scheduleFlushPendingPluginReload(0);
   }
 
@@ -1250,6 +1444,9 @@
     state.blockTags = {};
     state.proposals = [];
     activePaperSelection = '';
+    activeSelectionBlock = null;
+    lastViewportBlockIdx = -1;
+    lastEditingBlockIdx = -1;
     applyBookmarkState(null);
     state.eol = content.includes('\r\n') ? '\r\n' : '\n';
     state.mtimeMs = data.mtimeMs;
@@ -1302,6 +1499,8 @@
     if (codexBridge) {
       if (typeof codexBridge.setTitle === 'function') codexBridge.setTitle(baseName(data.path));
       emitCodexContextUpdate('');
+    } else {
+      scheduleContextSync(180);
     }
     if (window.sidecar && window.sidecar.ui && typeof window.sidecar.ui.setTabTitle === 'function') {
       try { window.sidecar.ui.setTabTitle(`${baseName(data.path)} · PaperPane`); } catch {}
@@ -1319,6 +1518,7 @@
           if (mySeq === fileSessionSeq && isSameFilePath(data.path, state.filePath) && state.mode === 'paper') {
             const sc = $('paperCanvas');
             if (sc && sc.scrollTop <= 8) restorePersistedScrollForFile(data.path);
+            scheduleContextSync(180);
           }
         });
       }
@@ -1360,6 +1560,9 @@
     state.blockTags = {};
     state.proposals = [];
     activePaperSelection = '';
+    activeSelectionBlock = null;
+    lastViewportBlockIdx = -1;
+    lastEditingBlockIdx = -1;
     state.bookmark = null;
     state.mtimeMs = 0;
     state.contentHash = '';
@@ -1580,6 +1783,7 @@
           state.dirty = true;
         }
         updateMeta();
+        scheduleContextSync(180);
         if (inFlightFallbackWarn) toast('AI 调整了文档结构：您的最新输入已保底保存/复制到剪贴板', true);
         else if (mergedExternal) toast('已自动合并 AI 最新更新并保存您的修改');
         else if (!silent) toast('已保存到原文件');
@@ -1740,6 +1944,7 @@
         if (outlineRail) outlineRail.refresh();
       }
       updateMeta();
+      scheduleContextSync(180);
       const opLabel = req.op === 'delete'
         ? '已删除该块'
         : (req.op === 'insert_after'
@@ -2321,6 +2526,10 @@
     if (isCodexNativeRpc()) {
       if (st.bootId) state.bootId = st.bootId;
       if (st.assetVersion) state.assetVersion = st.assetVersion;
+      if (bootChanged) {
+        invalidateContextSyncCache();
+        scheduleContextSync(200);
+      }
       return false;
     }
     serverRestartingUntil = 0;
@@ -3091,8 +3300,29 @@
     });
 
     if ($('paperCanvas')) {
+      let scrollContextTimer = null;
+      let lastScrollContextCheckAt = 0;
+      const checkViewportContextOnScroll = () => {
+        scrollContextTimer = null;
+        lastScrollContextCheckAt = Date.now();
+        if (!state.filePath || state.mode !== 'paper') return;
+        if (!paperEditor || typeof paperEditor.getViewportBlockContext !== 'function') return;
+        const vb = paperEditor.getViewportBlockContext();
+        const nextIdx = vb ? vb.idx : -1;
+        if (nextIdx !== lastViewportBlockIdx) {
+          lastViewportBlockIdx = nextIdx;
+          scheduleContextSync(180);
+        }
+      };
       $('paperCanvas').addEventListener('scroll', () => {
-        if (state.filePath && state.mode === 'paper') schedulePersistedScrollSave(250);
+        if (state.filePath && state.mode === 'paper') {
+          schedulePersistedScrollSave(250);
+          if (!scrollContextTimer) {
+            const elapsed = Date.now() - lastScrollContextCheckAt;
+            const wait = elapsed >= 800 ? 800 : Math.max(80, 800 - elapsed);
+            scrollContextTimer = setTimeout(checkViewportContextOnScroll, wait);
+          }
+        }
       }, { passive: true });
     }
 
@@ -3537,6 +3767,9 @@
         state.blockTags = {};
         state.proposals = [];
         activePaperSelection = '';
+        activeSelectionBlock = null;
+        lastViewportBlockIdx = -1;
+        lastEditingBlockIdx = -1;
         applyBookmarkState(null);
         state.contentHash = '';
         state.assetsStamp = '';
@@ -3723,6 +3956,7 @@
           .map(([key, item]) => ({ key, ...item }))
           .filter((t) => t && isSameFilePath(t.mdPath, state.filePath));
         if (reviewQueue && reviewQueue.setTags) reviewQueue.setTags(state.figureTagItems, state.blockTags);
+        emitCodexContextUpdate();
       }
       toast(payload.status === 'none' ? '已清除图片标签' : '已保存图片修改标签（不改 .md）');
       return res.byRel || {};
@@ -3750,6 +3984,7 @@
         if (res && res.tagsStamp) state.tagsStamp = res.tagsStamp;
         state.blockTags = res.byAnchor || {};
         if (reviewQueue && reviewQueue.setTags) reviewQueue.setTags(state.figureTagItems, state.blockTags);
+        emitCodexContextUpdate();
       }
       toast(payload.status === 'none' ? '已清除段落标签' : '已保存段落修改标签（不改 .md）');
       return res.byAnchor || {};
@@ -4412,6 +4647,8 @@
           if (!state.bootId && payload.bootId) state.bootId = payload.bootId;
           if (!state.assetVersion && payload.assetVersion) state.assetVersion = payload.assetVersion;
           handleRemoteVersionStamp(payload);
+          invalidateContextSyncCache();
+          if (state.filePath) scheduleContextSync(200);
         } catch {}
       });
       es.addEventListener('asset-update', (ev) => {
@@ -4713,6 +4950,7 @@
           transientAutoSaveRetries = 0;
           state.dirty = true;
           updateMeta();
+          scheduleContextSync(180);
           if (reviewQueue && reviewQueue.refreshStaleState) reviewQueue.refreshStaleState();
           if (meta && meta.immediateSave) {
             saveShadowDraft(nextText);
@@ -4726,6 +4964,10 @@
           state.dirty = true;
           updateMeta();
           scheduleAutoSave(1000);
+          scheduleContextSync(450);
+        },
+        onEditStateChange: () => {
+          scheduleContextSync(180);
         },
         onSaveRequest: () => saveFile().catch((e) => toast(e.message, true)),
         onSaveFigureTag: (payload) => saveFigureTagItem(payload),
@@ -4842,6 +5084,7 @@
           if (outlineRail) outlineRail.refresh();
           if (reviewQueue && reviewQueue.refreshStaleState) reviewQueue.refreshStaleState();
           updateMeta();
+          emitCodexContextUpdate('', null);
           if (state.mode === 'preview') renderPreview(false);
         },
       });

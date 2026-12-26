@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { createServer as createNetServer } from 'node:net';
-import { dirname, extname, isAbsolute, relative, resolve, sep } from 'node:path';
+import { basename, dirname, extname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { listBlockTags, upsertBlockTag } from '../core/lib/block-tags.mjs';
 import { createBridge, extractMarkdownImageRefs } from '../core/lib/bridge.mjs';
@@ -307,6 +307,15 @@ export const TOOLS = [
         clear_orphan_tags: { type: 'boolean', description: 'When true, also clear any orphan block/figure tags (todo/doing/review) whose anchor or figure no longer exists in the document (default: false; orphan review tags without remaining pending proposals are always cleared).' },
       },
       required: ['file_path'],
+    },
+  },
+  {
+    name: 'get_active_context',
+    description: 'Read the user\'s live PaperPane sidebar context: currently open paper file_path, any highlighted/selected text (selection) along with its exact paragraph block metadata (bodyIndex, anchor, blockType, startLine, endLine, raw source including ⟦公式k⟧ or LaTeX), any currently open editingBlock, current viewportBlock, and pending tag/proposal counts. Call this whenever the user refers to "this paragraph / what I just selected / the section open in the sidebar" without repeating the file path or pasting the text.',
+    annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+    inputSchema: {
+      type: 'object',
+      properties: {},
     },
   },
 ];
@@ -829,6 +838,55 @@ async function handleClearStaleProposals(args = {}) {
   };
 }
 
+function inferDocKindFromPath(fp) {
+  if (!fp) return '';
+  const ext = extname(String(fp)).toLowerCase();
+  if (ext === '.docx') return 'docx';
+  if (ext === '.tex') return 'tex';
+  if (ext === '.md' || ext === '.markdown' || ext === '.txt') return 'md';
+  return '';
+}
+
+async function handleGetActiveContext() {
+  const paths = getDataPaths();
+  const active = await findActiveInstance(paths.runtimePath);
+  if (active) {
+    try {
+      const res = await callInstanceApi(active, '/api/context', { method: 'GET', timeoutMs: 5000 });
+      return {
+        ok: true,
+        syncedLive: true,
+        hasLiveContext: Boolean(res.hasLiveContext),
+        mode: active.mode,
+        context: res.context,
+      };
+    } catch {}
+  }
+  const st = createBridge({ dataDir: paths.dataDir }).loadState();
+  const lastFile = typeof st.lastFile === 'string' ? st.lastFile : '';
+  return {
+    ok: true,
+    syncedLive: false,
+    hasLiveContext: false,
+    context: {
+      filePath: lastFile,
+      fileName: lastFile ? basename(lastFile) : '',
+      docKind: inferDocKindFromPath(lastFile),
+      mode: '',
+      selection: '',
+      selectionBlock: null,
+      editingBlock: null,
+      viewportBlock: null,
+      openBlockCount: 0,
+      openFigureCount: 0,
+      pendingProposalCount: 0,
+      host: '',
+      updatedAt: '',
+    },
+    hint: '当前未检测到运行中的 PaperPane 侧栏实例，仅返回上次打开记录。',
+  };
+}
+
 function tryListenPort(port) {
   return new Promise((resolveP) => {
     const s = createNetServer();
@@ -1043,11 +1101,13 @@ export async function executeTool(name, args = {}, rpcMeta = null) {
   if (name === 'reply_proposal_feedback') return handleReplyProposalFeedback(args);
   if (name === 'dismiss_proposal') return handleDismissProposal(args);
   if (name === 'clear_stale_proposals') return handleClearStaleProposals(args);
+  if (name === 'get_active_context') return handleGetActiveContext();
   throw new Error(`Unknown tool: ${name}`);
 }
 
 export const SERVER_INSTRUCTIONS = [
   'PaperPane (md-word-preview) provides live side-pane preview and non-destructive in-place proposal review for .md, .tex, and .docx papers.',
+  'Whenever the user refers to their currently open paper, highlighted/selected text, or currently viewed/edited paragraph in PaperPane without pasting it, call get_active_context first and use the returned filePath and selectionBlock.raw / bodyIndex / anchor (or editingBlock / viewportBlock) directly when calling submit_revision_proposal.',
   'MANDATORY rule for BOTH the Main Agent (主对话) and subagents: whenever the user requests local paragraph/figure edits ("改一下/优化这句/先改一下看看") while PaperPane is open, ALWAYS use submit_revision_proposal(worker_label="主对话" from the main chat, with clear rationale and base_text + proposed_text) — NEVER directly overwrite the source file or call patch_docx_block directly.',
   'Pre-existing tags are NOT required: anchor is auto-computed from base_text for .md/.tex blocks, and body_index targets .docx blocks directly.',
   'CRITICAL FOR .docx INLINE EQUATIONS: when submitting proposals for .docx paragraphs containing ⟦公式k⟧ placeholders, STRICTLY preserve every placeholder\'s original index k from base_text (never renumber sequentially from 1 when deleting or reordering equations, or equations will be mis-mapped).',

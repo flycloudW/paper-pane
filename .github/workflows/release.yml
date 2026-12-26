@@ -62,12 +62,12 @@ jobs:
           body: |
             ## PaperPane ${{ github.ref_name }} *(formerly `md-word-preview`)*
 
-            **跨平台、多 ADE 通用 Markdown / LaTeX / Word 论文实时编辑与 AI 审阅侧栏**（1 个共享核心 + 3 个薄壳 + 16 项标准 MCP）
-            **Cross-platform, multi-ADE live paper editor & AI review sidebar for Markdown (`.md`), LaTeX (`.tex`), and Word (`.docx`)** (1 shared core + 3 thin adapters + 16-tool stdio MCP)
+            **跨平台、多 ADE 通用 Markdown / LaTeX / Word 论文实时编辑与 AI 审阅侧栏**（1 个共享核心 + 3 个薄壳 + 17 项标准 MCP）
+            **Cross-platform, multi-ADE live paper editor & AI review sidebar for Markdown (`.md`), LaTeX (`.tex`), and Word (`.docx`)** (1 shared core + 3 thin adapters + 17-tool stdio MCP)
 
             ### 预构建安装包 / Prebuilt Artifacts
             - **`md-word-preview-*.vsix`**：单文件支持 **VS Code / Cursor / Windsurf / Trae**（在扩展面板选择 `Install from VSIX...` 或运行 `code --install-extension`）
-            - **`md-word-preview-agy-plugin.zip`**：**Antigravity** 原生右侧栏插件（解压至 `~/.gemini/config/plugins/`；已原生内置 `sidecars/word-preview/mcp`、`mcp_config.json` 与 `rules/AGENTS.md`，开箱即用侧栏 UI + 16 项 MCP 工具 + 段内提案协作规范）
+            - **`md-word-preview-agy-plugin.zip`**：**Antigravity** 原生右侧栏插件（解压至 `~/.gemini/config/plugins/`；已原生内置 `sidecars/word-preview/mcp`、`mcp_config.json` 与 `rules/AGENTS.md`，开箱即用侧栏 UI + 17 项 MCP 工具 + 段内提案协作规范）
             - **OpenAI Codex / Alma / 独立伴侣窗**：直接克隆仓库按 README 快速开始或复制「AI 一键自动配置提示词」即可接入内置浏览器侧栏与标准 MCP。
 
             ### 核心亮点 / Highlights
@@ -77,7 +77,7 @@ jobs:
             - **主对话 & 1-to-1 子代理统一段内提案审阅 + 动态模型拉取**：无论是主对话还是 1-to-1 并发子代理改稿，均通过 `submit_revision_proposal` 在原文段落下方呈现去重合并单卡红绿 Diff / 新旧图对比（`✓ 采纳修改` + `不修改 / 打回重改 / 主对话细聊`）；顶栏与右边缘实时拉取当前宿主可用模型并支持自定义模型 ID
             - **原生 Word（`.docx`）OOXML 手术刀直改 + 期刊 LaTeX / Word 模板导入**：`锁定规范` + `全篇排版` + 双虚线拖放分区（编辑区 vs 格式模板区）+ 文件夹拖入与空白处 `Ctrl+V` 粘贴路径打开 + 软保护段双击确认解锁；100% 保留页眉页脚、目录、分节符、书签与原生公式
             - **纯滚动历史时光机 + 按块局部回退 + 空间配额管理**：AI 改前自动备份 + 并发编辑三方合并防丢稿 + 外部更新实时同步历史徽章；支持对任意差异块一键 `↩ 仅还原这一处`、单条删除、清理旧版与保留条数/空间上限设置
-            - **16 项标准 MCP 工具实时联动**：`open_in_preview` / 图段标签 / `create_snapshot` & `list_history` / `read_docx_blocks` & `patch_docx_block` & `apply_format_spec_to_docx` / `list_revision_queue` & `submit_revision_proposal` & `list_proposals` & `reply_proposal_feedback` & `dismiss_proposal` & `clear_stale_proposals`（失效锚点与孤儿 `review` 标签一键同步清理）
+            - **17 项标准 MCP 工具实时联动**：`open_in_preview` / `get_active_context`（侧栏划选与当前块上下文实时同步）/ 图段标签 / `create_snapshot` & `list_history` / `read_docx_blocks` & `patch_docx_block` & `apply_format_spec_to_docx` / `list_revision_queue` & `submit_revision_proposal` & `list_proposals` & `reply_proposal_feedback` & `dismiss_proposal` & `clear_stale_proposals`（失效锚点与孤儿 `review` 标签一键同步清理）
             - 开源许可：`MIT License`
           files: |
             dist/*.vsix

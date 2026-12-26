@@ -359,6 +359,96 @@ export async function startServer(options = {}) {
   function assertUserDocPath(p) {
     return assertOutsideDataDir(assertDocPath(assertNoUnsafePath(p)));
   }
+  let activeContext = null;
+  const ALLOWED_CONTEXT_DOC_KINDS = new Set(['md', 'tex', 'docx']);
+  const ALLOWED_CONTEXT_MODES = new Set(['welcome', 'paper', 'edit', 'preview']);
+  function inferContextDocKind(fp) {
+    if (!fp) return '';
+    const ext = extname(String(fp)).toLowerCase();
+    if (ext === '.docx') return 'docx';
+    if (ext === '.tex') return 'tex';
+    if (ext === '.md' || ext === '.markdown' || ext === '.txt') return 'md';
+    return '';
+  }
+  function isPlainObj(v) {
+    if (!v || typeof v !== 'object' || Array.isArray(v)) return false;
+    const proto = Object.getPrototypeOf(v);
+    return proto === Object.prototype || proto === null;
+  }
+  function capContextStr(v, maxLen) {
+    if (typeof v !== 'string') return '';
+    return v.replace(/\0/g, '').slice(0, maxLen);
+  }
+  function toContextInt(v, fallback, min = Number.MIN_SAFE_INTEGER) {
+    if (typeof v === 'number' && Number.isFinite(v)) {
+      const n = Math.trunc(v);
+      return n < min ? fallback : n;
+    }
+    if (typeof v === 'string' && v.trim() !== '') {
+      const n = Number(v);
+      if (Number.isFinite(n)) {
+        const t = Math.trunc(n);
+        return t < min ? fallback : t;
+      }
+    }
+    return fallback;
+  }
+  function sanitizeContextBlock(rawBlock, { allowDraft = false } = {}) {
+    if (!isPlainObj(rawBlock)) return null;
+    const out = {
+      idx: toContextInt(rawBlock.idx, -1, -1),
+      bodyIndex: toContextInt(rawBlock.bodyIndex, -1, -1),
+      anchor: capContextStr(rawBlock.anchor, 128),
+      blockType: capContextStr(rawBlock.blockType, 64),
+      startLine: toContextInt(rawBlock.startLine, 0, 0),
+      endLine: toContextInt(rawBlock.endLine, 0, 0),
+      raw: capContextStr(rawBlock.raw, 8000),
+    };
+    if (allowDraft) out.draftText = capContextStr(rawBlock.draftText, 8000);
+    return out;
+  }
+  function sanitizeActiveContext(body) {
+    if (!isPlainObj(body)) {
+      throw Object.assign(new Error('请求体必须为 JSON 对象'), { statusCode: 400 });
+    }
+    let filePath = '';
+    if (body.filePath !== undefined && body.filePath !== null) {
+      if (typeof body.filePath !== 'string') {
+        throw Object.assign(new Error('filePath 必须为字符串'), { statusCode: 400 });
+      }
+      const trimmedPath = assertNoUnsafePath(body.filePath);
+      if (trimmedPath) {
+        const checkedFull = assertOutsideDataDir(trimmedPath);
+        const capped = checkedFull.length > 2048 ? checkedFull.slice(0, 2048) : checkedFull;
+        if (capped !== checkedFull) assertOutsideDataDir(capped);
+        filePath = capped;
+      }
+    }
+    const fileName = capContextStr(body.fileName, 256) || (filePath ? capContextStr(basename(filePath), 256) : '');
+    const hasRawDocKind = body.docKind !== undefined && body.docKind !== null && body.docKind !== '';
+    const rawDocKind = typeof body.docKind === 'string' ? body.docKind.trim().toLowerCase() : '';
+    const docKind = ALLOWED_CONTEXT_DOC_KINDS.has(rawDocKind)
+      ? rawDocKind
+      : (hasRawDocKind ? '' : inferContextDocKind(filePath));
+    const rawViewMode = typeof body.mode === 'string' ? body.mode.trim().toLowerCase() : '';
+    const viewMode = ALLOWED_CONTEXT_MODES.has(rawViewMode) ? rawViewMode : '';
+    const rawHost = typeof body.host === 'string' ? body.host.trim() : '';
+    return {
+      filePath,
+      fileName,
+      docKind,
+      mode: viewMode,
+      selection: capContextStr(body.selection, 2400),
+      selectionBlock: sanitizeContextBlock(body.selectionBlock, { allowDraft: false }),
+      editingBlock: sanitizeContextBlock(body.editingBlock, { allowDraft: true }),
+      viewportBlock: sanitizeContextBlock(body.viewportBlock, { allowDraft: false }),
+      openBlockCount: toContextInt(body.openBlockCount, 0, 0),
+      openFigureCount: toContextInt(body.openFigureCount, 0, 0),
+      pendingProposalCount: toContextInt(body.pendingProposalCount, 0, 0),
+      host: capContextStr(rawHost, 32) || capContextStr(String(mode || ''), 32),
+      updatedAt: new Date().toISOString(),
+    };
+  }
   if (initialFile && existsSync(initialFile)) {
     bridge.saveState({ lastFile: initialFile });
   }
@@ -755,11 +845,60 @@ export async function startServer(options = {}) {
       return sendJson(res, 200, { ok: true, capabilities: bridge.getCapabilities(true) });
     }
 
+    if (method === 'GET' && p === '/api/context') {
+      if (activeContext) {
+        return sendJson(res, 200, { ok: true, context: activeContext, hasLiveContext: true });
+      }
+      const state = bridge.loadState();
+      const lastFile = typeof state.lastFile === 'string' ? state.lastFile : '';
+      return sendJson(res, 200, {
+        ok: true,
+        context: {
+          filePath: lastFile,
+          fileName: lastFile ? capContextStr(basename(lastFile), 256) : '',
+          docKind: inferContextDocKind(lastFile),
+          mode: '',
+          selection: '',
+          selectionBlock: null,
+          editingBlock: null,
+          viewportBlock: null,
+          openBlockCount: 0,
+          openFigureCount: 0,
+          pendingProposalCount: 0,
+          host: capContextStr(String(mode || ''), 32),
+          updatedAt: '',
+        },
+        hasLiveContext: false,
+      });
+    }
+
+    if (method === 'POST' && p === '/api/context') {
+      const body = await readJson(req, 512 * 1024);
+      activeContext = sanitizeActiveContext(body);
+      return sendJson(res, 200, { ok: true, context: activeContext });
+    }
+
     if (method === 'POST' && p === '/api/open-file') {
       const body = await readJson(req);
       const abs = assertUserDocPath(body.path);
       if (!existsSync(abs)) return sendJson(res, 404, { ok: false, error: `文件不存在: ${abs}` });
       bridge.saveState({ lastFile: abs });
+      if (activeContext && (!activeContext.filePath || fileLockKey(activeContext.filePath) !== fileLockKey(abs))) {
+        activeContext = {
+          ...activeContext,
+          filePath: abs,
+          fileName: capContextStr(basename(abs), 256),
+          docKind: inferContextDocKind(abs),
+          selection: '',
+          selectionBlock: null,
+          editingBlock: null,
+          viewportBlock: null,
+          openBlockCount: 0,
+          openFigureCount: 0,
+          pendingProposalCount: 0,
+          updatedAt: new Date().toISOString(),
+        };
+      }
       broadcast('open-file', { path: abs, source: body.source || 'api', ts: Date.now() });
       return sendJson(res, 200, { ok: true, path: abs, listeners: sseClients.size });
     }

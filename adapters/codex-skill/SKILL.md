@@ -20,7 +20,7 @@ description: Open Markdown (.md), LaTeX (.tex), and Word (.docx) papers inside C
 4. **原地审阅不打断阅读**：侧栏立即在目标段落下方挂出「修改说明 + 词级红绿 Diff」（或新旧图对比）待审阅卡片，由用户点击 `✓ 采纳修改` / `✕ 不修改` / `↩ 打回重改` 原子落盘，避免直接覆写原文件引发整篇刷新。
 5. **外部重编/整段替换的例外与失效锚点清理**：仅当用户明确要求「直接写文件 / 整节起草 / 全篇重编」或涉及增删独立公式表/大幅结构重构时，才允许直接编辑或重编原文件；大幅改动前必须先调用 `create_snapshot(file_path, source="pre_ai", note="...")` 拍历史快照。**重编或整段替换后必须立即调用 MCP `clear_stale_proposals(file_path)`（或单条 `dismiss_proposal(proposal_id)`）**，通知运行中的侧栏同步清理失效的 `pending_review` 提案及孤儿 `review` 标签（也支持用户在侧栏审阅浮层点击 `🧹 清理失效锚点` 一键清理），根治「未找到锚点，原文可能已被编辑」与磁盘/内存不同步问题。
 
-## 1-to-1 子代理并发修改、Word 无损编辑与 16 个 MCP 工具
+## 1-to-1 子代理并发修改、Word 无损编辑与 17 个 MCP 工具
 - **1-to-1 子代理并发修改与暂存提案（适用于多处标注）**：
   1. 调用 `list_revision_queue(file_path?)` 获取所有待改段落（`B1...`）、待改插图（`F1...`）及其上一轮打回意见；
   2. 为每项待改工单开启一个独立子代理并发执行，**严禁子代理直接覆盖原文件/原图或直接调用 `patch_docx_block`**；
@@ -29,5 +29,5 @@ description: Open Markdown (.md), LaTeX (.tex), and Word (.docx) papers inside C
 - **安全直改 Word（`.docx`）**：仅获明确直写授权时直接修改 `.docx`，先调用 `read_docx_blocks(file_path)` 读取结构化段落/标题/表格/受保护对象，再调用 `patch_docx_block(file_path, body_index, op="update"|"insert_after"|"delete", text?, role?, preset_id?, enforce_spec?)` 手术刀级写入（自动先拍二进制 `pre_ai` 快照，零破坏模板/页眉/目录/公式，且严禁重排 `⟦公式k⟧` 原始编号）；必要时可用 `apply_format_spec_to_docx(file_path, preset_id?)` 一键全篇套用格式规范。
 - **插图标签（`figure-tags.json`）**：读取 `list_figure_tags(file_path?, status?)`；推进状态 `update_figure_tag(md_path, rel_src, status="doing"|"review"|"done"|"none", note?)`（省略 `note` 自动保留原备注）。
 - **段落/块级标签（`block-tags.json`）**：读取 `list_block_tags(file_path?, status?)`（含 `anchor`、起止行号与原文摘录）；推进状态 `update_block_tag(md_path, anchor, status="doing"|"review"|"done"|"none", note?)`（也支持传入 `raw_text` 自动计算锚点）。
-- **完整 16 个 MCP 工具**：`open_in_preview`、`list_figure_tags`、`update_figure_tag`、`list_block_tags`、`update_block_tag`、`create_snapshot`、`list_history`、`read_docx_blocks`、`patch_docx_block`、`apply_format_spec_to_docx`、`list_revision_queue`、`submit_revision_proposal`、`list_proposals`、`reply_proposal_feedback`、`dismiss_proposal`、`clear_stale_proposals`。
+- **完整 17 个 MCP 工具**：`open_in_preview`、`list_figure_tags`、`update_figure_tag`、`list_block_tags`、`update_block_tag`、`create_snapshot`、`list_history`、`read_docx_blocks`、`patch_docx_block`、`apply_format_spec_to_docx`、`list_revision_queue`、`submit_revision_proposal`、`list_proposals`、`reply_proposal_feedback`、`dismiss_proposal`、`clear_stale_proposals`、`get_active_context`（直接读取用户当前打开论文、划选段落原文及 `bodyIndex`/`anchor`）。
 - 直接编辑 `.md` / `.tex` / `.docx` 或原位更新图片文件，侧栏 1.2s 内自动备份原版本并热同步刷新。

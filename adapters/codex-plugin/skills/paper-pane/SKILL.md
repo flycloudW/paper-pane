@@ -14,7 +14,7 @@ PaperPane 已通过 Codex MCP Extensions（`io.modelcontextprotocol/ui` + `opena
 
 ## 主对话与子代理统一段内提案（严禁局部改字直接覆写）
 当用户在 PaperPane 中查看或编辑 `.md` / `.tex` / `.docx` 并提出「改一下」「优化这句」「先这样改一下看看」等局部修改请求（或通过 PaperPane 一键派单按钮经 `ui/message` 发送指令）时：
-1. **一律默认走段内提案**：主对话与子代理统一调用 `submit_revision_proposal`（主对话传 `worker_label="主对话"`，子代理传 `worker_label="子代理"`，并填写清晰的 `rationale` 修改说明），**严禁直接覆写原文件或直接调用 `patch_docx_block`**。
+1. **一律默认走段内提案**：主对话与子代理统一调用 `submit_revision_proposal`（主对话传 `worker_label="主对话"`，子代理传 `worker_label="子代理"`，并填写清晰的 `rationale` 修改说明），**严禁直接覆写原文件或直接调用 `patch_docx_block`**。若用户仅提及“我刚选的这段 / 侧栏正在看的段落”而未粘贴原文，先调用 `get_active_context` 读取当前打开路径、划选文本及精确块元数据（`bodyIndex`/`anchor`/`raw`）。
 2. **无需预先打标签**：`.md` / `.tex` 原样传入 `base_text` + `proposed_text` 自动计算 `anchor`；`.docx` 配合 `read_docx_blocks` 传入 `body_index` + `base_text` + `proposed_text`；插图传入 `rel_src` + 临时候选路径 `proposed_image_path`（勿覆盖原图）。
 3. **`.docx` 行内公式严禁重排 `⟦公式k⟧` 原始编号**：修改含行内公式的 Word 段落时，必须严格保留 `base_text` 中每个 `⟦公式k⟧` 的原始编号（删减或调换语序时也绝不从 1 重新顺排）。
 4. **1-to-1 并行子代理审阅**：遇到多处标注或批量派单时，调用 `list_revision_queue(file_path?)` 获取全部工单（`B1...` / `F1...`）与上一轮打回意见，为每张工单并发派发独立子代理，全部通过 `submit_revision_proposal` 暂存提案，由用户在 PaperPane 内原地点击「✓ 采纳修改 / ✕ 不修改 / ↩ 打回重改」原子落盘。

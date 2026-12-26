@@ -2246,7 +2246,7 @@
   function createPaperEditor(opts) {
     const {
       container, sheetEl, headerEl, pageBadgeEl, fetchBlobUrl,
-      onTextChange, onLiveInput, onSaveRequest, onSaveFigureTag, onSaveBlockTag, onCopyPrompt,
+      onTextChange, onLiveInput, onEditStateChange, onSaveRequest, onSaveFigureTag, onSaveBlockTag, onCopyPrompt,
       onCopyFormula,
       onSaveBookmark, onClearBookmark,
       onDocxPatch, onConvertDocxLatex, onReadOnlyNotice,
@@ -2509,6 +2509,44 @@
         }
       }
       return null;
+    }
+
+    function buildBlockContextMeta(idx) {
+      if (!Number.isInteger(idx) || idx < 0 || idx >= blocks.length || !blocks[idx]) return null;
+      const blk = blocks[idx];
+      return {
+        idx,
+        bodyIndex: Number.isInteger(blk.bodyIndex) ? blk.bodyIndex : -1,
+        anchor: blockAnchors[idx] || '',
+        blockType: blk.type || 'paragraph',
+        startLine: Number.isInteger(blk.startLine) ? blk.startLine + 1 : 0,
+        endLine: Number.isInteger(blk.endLine) ? blk.endLine + 1 : 0,
+        raw: String(blk.raw || '').slice(0, 8000),
+      };
+    }
+
+    function getViewportBlockContext() {
+      if (!filePath || !blocks.length) return null;
+      const anchor = captureViewportAnchor();
+      if (anchor && Number.isInteger(anchor.idx)) {
+        return buildBlockContextMeta(anchor.idx);
+      }
+      if (container && container.clientHeight > 0 && container.scrollTop > 8) {
+        const cRect = container.getBoundingClientRect();
+        const blks = sheetEl.querySelectorAll('.paper-block');
+        let lastIdx = -1;
+        for (let i = 0; i < blks.length; i++) {
+          const el = blks[i];
+          const r = el.getBoundingClientRect();
+          const idx = Number(el.dataset.idx);
+          if (r.height > 0 && Number.isInteger(idx)) {
+            lastIdx = idx;
+            if (r.bottom > cRect.top + 8) return buildBlockContextMeta(idx);
+          }
+        }
+        if (lastIdx >= 0) return buildBlockContextMeta(lastIdx);
+      }
+      return buildBlockContextMeta(0);
     }
 
     function findBlockElForViewportAnchor(snap) {
@@ -2870,6 +2908,7 @@
     }
 
     function clearActiveEditorState() {
+      const wasEditing = activeIdx >= 0;
       activeIdx = -1;
       activeTa = null;
       activeWrap = null;
@@ -2885,6 +2924,9 @@
       activeExtraOmmls = {};
       activeExtraMathmls = {};
       activeExtraLatexs = {};
+      if (wasEditing && typeof onEditStateChange === 'function') {
+        try { onEditStateChange(false); } catch {}
+      }
     }
 
     function applyNewText(nextText, { saveNow = false, reopenIdx = -1, skipAutoSave = false } = {}) {
@@ -3167,6 +3209,9 @@
       if (autoFocusSync && ta) {
         autoResize(ta);
         ta.focus();
+      }
+      if (typeof onEditStateChange === 'function') {
+        try { onEditStateChange(true); } catch {}
       }
     }
 
@@ -4995,6 +5040,26 @@
         if (activeIdx < 0 || !activeTa || !blocks[activeIdx]) return null;
         return { idx: activeIdx, baseRaw: blocks[activeIdx].raw, liveRaw: activeTa.value };
       },
+      getBlockContextAt(nodeOrIdx) {
+        if (Number.isInteger(nodeOrIdx)) return buildBlockContextMeta(nodeOrIdx);
+        if (!nodeOrIdx || typeof nodeOrIdx !== 'object') return null;
+        const el = nodeOrIdx.nodeType === 1 ? nodeOrIdx : nodeOrIdx.parentElement;
+        const blkEl = (el && typeof el.closest === 'function') ? el.closest('.paper-block') : null;
+        if (!blkEl || (sheetEl && !sheetEl.contains(blkEl))) return null;
+        const rawIdx = blkEl.dataset ? blkEl.dataset.idx : '';
+        if (rawIdx === undefined || rawIdx === null || rawIdx === '') return null;
+        return buildBlockContextMeta(Number(rawIdx));
+      },
+      getEditingBlockContext() {
+        if (activeIdx < 0 || !blocks[activeIdx]) return null;
+        const meta = buildBlockContextMeta(activeIdx);
+        if (!meta) return null;
+        return {
+          ...meta,
+          draftText: String((activeTa && activeTa.value) || '').slice(0, 8000),
+        };
+      },
+      getViewportBlockContext,
       getActiveEditSnapshot,
       reopenBlockWithDraft,
       getViewportAnchor: captureViewportAnchor,

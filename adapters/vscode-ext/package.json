@@ -1,7 +1,7 @@
 {
   "name": "md-word-preview",
   "displayName": "PaperPane — 论文排版侧栏 (MD / LaTeX / Word)",
-  "description": "PaperPane 跨平台 Markdown / LaTeX (.tex) / Word (.docx) 论文实时编辑与 AI 审阅侧栏（Modern Studio 双主题、OOXML 手术刀直改与公式复制粘贴、进度书签、统一单卡段内提案、失效锚点联动清理、按块回退时光机与 16 项 MCP 联动）。",
+  "description": "PaperPane 跨平台 Markdown / LaTeX (.tex) / Word (.docx) 论文实时编辑与 AI 审阅侧栏（Modern Studio 双主题、OOXML 手术刀直改与公式复制粘贴、进度书签、统一单卡段内提案、失效锚点联动清理、按块回退时光机与 17 项 MCP 联动）。",
   "version": "2.4.0",
   "license": "MIT",
   "publisher": "md-word-preview",

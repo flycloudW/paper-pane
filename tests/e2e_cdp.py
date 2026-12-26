@@ -320,7 +320,7 @@ def verify_tags_mcp_and_editing(cdp: CDP, data_dir: Path, work_dir: Path, base_u
             "list_block_tags", "update_block_tag", "create_snapshot", "list_history",
             "read_docx_blocks", "patch_docx_block", "apply_format_spec_to_docx",
             "list_revision_queue", "submit_revision_proposal", "list_proposals", "reply_proposal_feedback",
-            "dismiss_proposal", "clear_stale_proposals",
+            "dismiss_proposal", "clear_stale_proposals", "get_active_context",
         }, tnames
 
         list_r = mcp.call("tools/call", {"name": "list_figure_tags", "arguments": {"file_path": str(scratch_md)}})
@@ -2059,6 +2059,69 @@ def verify_seamless_hot_reload(cdp, work_dir):
     print("SEAMLESS_HOT_RELOAD_E2E_PASSED")
 
 
+def verify_live_selection_context(cdp, work_dir, base_url):
+    doc = work_dir / "live_ctx_sel.md"
+    doc.write_text("# 选区上下文测试\n\n目标正文段落包含行内公式 $E=mc^2$ 与待润色句子。\n\n尾段内容。\n", encoding="utf-8")
+    cdp.eval(f"""(() => {{
+      const bar = document.getElementById('pathInputBar');
+      if (bar.classList.contains('hidden')) document.getElementById('btnTogglePathEdit').click();
+      document.getElementById('filePathInput').value = {json.dumps(str(doc))};
+      document.getElementById('btnOpenPath').click();
+    }})()""")
+    wait_for(cdp, "document.getElementById('fileNameLabel').textContent === 'live_ctx_sel.md' && document.querySelectorAll('.paper-block.paper-type-paragraph').length >= 2")
+    cdp.eval("""(() => {
+      const p = document.querySelector('.paper-block.paper-type-paragraph .paper-p');
+      const r = document.createRange();
+      r.selectNodeContents(p);
+      const s = window.getSelection();
+      s.removeAllRanges();
+      s.addRange(r);
+      document.dispatchEvent(new Event('selectionchange'));
+    })()""")
+    def _get_ctx():
+        with urllib.request.urlopen(f"{base_url}/api/context", timeout=5) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    t0 = time.time()
+    ctx = None
+    while time.time() - t0 < 6.0:
+        ctx = _get_ctx()
+        c = ctx.get("context") or {}
+        if ctx.get("hasLiveContext") and "目标正文段落" in (c.get("selection") or "") and c.get("selectionBlock"):
+            break
+        time.sleep(0.15)
+    c = (ctx or {}).get("context") or {}
+    assert ctx and ctx.get("hasLiveContext") and "目标正文段落" in (c.get("selection") or ""), ctx
+    sb = c.get("selectionBlock") or {}
+    assert "$E=mc^2$" in (sb.get("raw") or "") and sb.get("anchor"), ctx
+    assert c.get("viewportBlock") is not None, ctx
+
+    cdp.eval("document.querySelector('.paper-block.paper-type-paragraph').dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))")
+    wait_for(cdp, "Boolean(document.querySelector('.be-wysiwyg-surface[contenteditable=\"true\"]'))")
+    cdp.eval("""(() => {
+      const s = document.querySelector('.be-wysiwyg-surface');
+      s.textContent = s.textContent + '【实时草稿】';
+      s.dispatchEvent(new Event('input', { bubbles: true }));
+    })()""")
+    t1 = time.time()
+    while time.time() - t1 < 6.0:
+        ctx = _get_ctx()
+        eb = (ctx.get("context") or {}).get("editingBlock") or {}
+        if "实时草稿" in (eb.get("draftText") or ""):
+            break
+        time.sleep(0.15)
+    assert "实时草稿" in (((ctx.get("context") or {}).get("editingBlock") or {}).get("draftText") or ""), ctx
+    cdp.eval("document.querySelector('.block-editor-bar [data-act=\"cancel\"]').click()")
+    wait_for(cdp, "!document.querySelector('.block-editor-box')")
+    t2 = time.time()
+    while time.time() - t2 < 6.0:
+        ctx = _get_ctx()
+        if (ctx.get("context") or {}).get("editingBlock") is None:
+            break
+        time.sleep(0.15)
+    assert (ctx.get("context") or {}).get("editingBlock") is None, ctx
+    print("LIVE_SELECTION_CONTEXT_E2E_PASSED")
+
+
 def main():
     assert SAMPLE_MD.exists(), f"Missing sample fixture: {SAMPLE_MD}"
     assert EDGE_BIN.exists(), f"Missing browser binary: {EDGE_BIN}"
@@ -2093,6 +2156,7 @@ def main():
         verify_drag_reorder_blocks(cdp, work_dir)
         verify_scroll_anchor_stability(cdp, work_dir, base_url)
         verify_a4_visual_pagination(cdp, work_dir)
+        verify_live_selection_context(cdp, work_dir, base_url)
         verify_seamless_hot_reload(cdp, work_dir)
         verify_real_word_render(base_url, work_dir)
 

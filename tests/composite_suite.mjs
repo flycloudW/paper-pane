@@ -1545,10 +1545,10 @@ async function testProposalSupersedeDismissAndClearStale(root) {
     return JSON.parse(rpc.result.content[0].text);
   };
   try {
-    // 1. Verify 16 MCP tools + dismiss_proposal & clear_stale_proposals + .docx ⟦公式k⟧ guard
+    // 1. Verify 17 MCP tools + dismiss_proposal & clear_stale_proposals + get_active_context + .docx ⟦公式k⟧ guard
     const listOut = await runMcpRaw(dataDir, [JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }) + '\n']);
     const tools = JSON.parse(listOut.stdout.trim()).result.tools;
-    assert.equal(tools.length, 16, `Expected 16 MCP tools, got ${tools.length}`);
+    assert.equal(tools.length, 17, `Expected 17 MCP tools, got ${tools.length}`);
     assert.ok(tools.some((t) => t.name === 'dismiss_proposal') && tools.some((t) => t.name === 'clear_stale_proposals'));
     const subTool = tools.find((t) => t.name === 'submit_revision_proposal');
     assert.ok(subTool.description.includes('⟦公式k⟧') && subTool.description.includes('主对话'), subTool.description);
@@ -1888,7 +1888,7 @@ async function testCodexMcpAppsAndPluginBundle(root) {
     assert.equal(resolveSurfaceByUri('ui://paper-pane/file-v99'), '');
 
     const tools = msgs.find((m) => m.id === 2).result.tools;
-    assert.equal(tools.length, 21, `Expected 21 tools in MCP Apps mode, got ${tools.length}`);
+    assert.equal(tools.length, 22, `Expected 22 tools in MCP Apps mode, got ${tools.length}`);
     const openFileTool = tools.find((t) => t.name === 'paperpane_open_file');
     assert.deepEqual(openFileTool._meta['openai/ui'].entrypoints[0].extensions, ['.docx', '.md', '.tex']);
     assert.equal(openFileTool._meta.ui.resourceUri, 'ui://paper-pane/file-v4');
@@ -2885,6 +2885,78 @@ async function testZeroRestartHotReload(root) {
   console.log('PASS [22] Zero-restart hot reload (MCP Worker swap + list_changed + syntax guard + hot-reload.mjs + SSE restart/hello)');
 }
 
+async function testActiveContextAndMcpTool(root) {
+  const workDir = join(root, 'ctx_work');
+  const dataDir = join(root, 'ctx_data');
+  mkdirSync(workDir, { recursive: true });
+  mkdirSync(dataDir, { recursive: true });
+  const docA = join(workDir, 'chapter_a.md');
+  const docB = join(workDir, 'chapter_b.md');
+  writeFileSync(docA, '# 第一章\n\n这是用来测试划选同步的段落 $x=1$。\n', 'utf8');
+  writeFileSync(docB, '# 第二章\n\n另一份文档内容。\n', 'utf8');
+
+  const tok = 'ctx-sec-tok';
+  const hdr = { 'Content-Type': 'application/json', 'X-Sidecar-Token': tok };
+  const srv = await startServer({ port: 0, mode: 'standalone', token: tok, dataDir, file: docA, registerRuntime: true });
+  try {
+    assert.equal((await fetch(`${srv.url}/api/context`)).status, 401);
+    assert.equal((await fetch(`${srv.url}/api/context`, { method: 'POST', headers: hdr, body: JSON.stringify({ filePath: join(dataDir, 'secret.md') }) })).status, 403);
+    assert.equal((await fetch(`${srv.url}/api/context`, { method: 'POST', headers: hdr, body: JSON.stringify({ filePath: `${docA}\0bad` }) })).status, 400);
+
+    const postRes = await (await fetch(`${srv.url}/api/context`, {
+      method: 'POST',
+      headers: hdr,
+      body: JSON.stringify({
+        filePath: docA,
+        fileName: 'chapter_a.md',
+        docKind: 'md',
+        mode: 'paper',
+        selection: '测试划选同步的段落' + 'A'.repeat(3000),
+        selectionBlock: { idx: 1, bodyIndex: 2, anchor: 'blk_ctx1', blockType: 'paragraph', startLine: 3, endLine: 3, raw: '这是用来测试划选同步的段落 $x=1$。', draftText: 'should_strip' },
+        editingBlock: { idx: 1, bodyIndex: 2, anchor: 'blk_ctx1', blockType: 'paragraph', startLine: 3, endLine: 3, raw: '原文', draftText: '草稿中' },
+        viewportBlock: { idx: 0, bodyIndex: 0, anchor: 'blk_h1', blockType: 'heading', startLine: 1, endLine: 1, raw: '# 第一章' },
+        openBlockCount: 2,
+        openFigureCount: 1,
+        pendingProposalCount: 3,
+        host: 'agy',
+      }),
+    })).json();
+    assert.equal(postRes.ok, true, JSON.stringify(postRes));
+    assert.equal(postRes.context.selection.length, 2400);
+    assert.equal('draftText' in postRes.context.selectionBlock, false);
+    assert.equal(postRes.context.editingBlock.draftText, '草稿中');
+
+    const mcpLive = await runMcpRaw(dataDir, [
+      JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2024-11-05', capabilities: {} } }) + '\n',
+      JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'get_active_context', arguments: {} } }) + '\n',
+    ]);
+    assert.equal(mcpLive.code, 0, mcpLive.stderr);
+    const callLine = mcpLive.stdout.trim().split(/\r?\n/).map((l) => JSON.parse(l)).find((m) => m.id === 2);
+    const liveOut = JSON.parse(callLine.result.content[0].text);
+    assert.equal(liveOut.ok && liveOut.syncedLive && liveOut.hasLiveContext, true, JSON.stringify(liveOut));
+    assert.equal(liveOut.context.selectionBlock.bodyIndex, 2);
+    assert.ok(liveOut.context.selectionBlock.raw.includes('$x=1$'));
+    assert.equal(liveOut.context.pendingProposalCount, 3);
+
+    await fetch(`${srv.url}/api/open-file`, { method: 'POST', headers: hdr, body: JSON.stringify({ path: docB }) });
+    const afterSwitch = await (await fetch(`${srv.url}/api/context`, { headers: hdr })).json();
+    assert.equal(afterSwitch.context.selection, '', 'Switching file via /api/open-file must clear stale selection');
+    assert.equal(afterSwitch.context.selectionBlock, null);
+  } finally {
+    await srv.close({ forceAllConnections: true });
+  }
+
+  const mcpOff = await runMcpRaw(dataDir, [
+    JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2024-11-05', capabilities: {} } }) + '\n',
+    JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'get_active_context', arguments: {} } }) + '\n',
+  ]);
+  assert.equal(mcpOff.code, 0, mcpOff.stderr);
+  const offLine = mcpOff.stdout.trim().split(/\r?\n/).map((l) => JSON.parse(l)).find((m) => m.id === 2);
+  const offOut = JSON.parse(offLine.result.content[0].text);
+  assert.equal(offOut.ok === true && offOut.syncedLive === false && offOut.hasLiveContext === false, true, JSON.stringify(offOut));
+  console.log('PASS [23] Live sidebar selection/block context sync (/api/context security + MCP get_active_context live & offline)');
+}
+
 async function main() {
   const root = mkdtempSync(join(tmpdir(), 'mdwp-composite-'));
   try {
@@ -2910,6 +2982,7 @@ async function main() {
     await testDocxParagraphMergeLossless(root);
     await testDocxBlockMoveLossless(root);
     await testZeroRestartHotReload(root);
+    await testActiveContextAndMcpTool(root);
     console.log('ALL_COMPOSITE_SUITE_PASSED!');
   } finally {
     rmSync(root, { recursive: true, force: true });

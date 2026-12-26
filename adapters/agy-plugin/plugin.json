@@ -2,7 +2,7 @@
   "name": "md-word-preview",
   "displayName": "PaperPane 论文侧栏",
   "version": "2.4.0",
-  "description": "跨平台 Markdown / LaTeX (.tex) / Word (.docx) 论文实时编辑与 AI 审阅侧栏（Modern Studio 双主题、OOXML 手术刀直改与公式复制粘贴、进度书签、主对话与子代理统一段内提案、失效锚点联动清理、按块回退时光机与原生内置 16 项 MCP 联动）。",
+  "description": "跨平台 Markdown / LaTeX (.tex) / Word (.docx) 论文实时编辑与 AI 审阅侧栏（Modern Studio 双主题、OOXML 手术刀直改与公式复制粘贴、进度书签、主对话与子代理统一段内提案、失效锚点联动清理、按块回退时光机与原生内置 17 项 MCP 联动）。",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
     "在侧栏打开 PaperPane 论文编辑面板",
