@@ -662,7 +662,12 @@ export function createBridge({ dataDir = '', pythonOverride = '', renderBackend 
     return '';
   }
 
-  function resolveDroppedTarget({ raw = '', candidates = [], workspaceRoots = [], fileName = '', fileSize = 0, lastModified = 0 }) {
+  function resolveDroppedTarget({ raw = '', candidates = [], workspaceRoots = [], fileName = '', fileSize = null, lastModified = 0, requireExactStat = false }) {
+    const hasExplicitSize = fileSize !== undefined && fileSize !== null && fileSize !== ''
+      && Number.isFinite(Number(fileSize)) && Number(fileSize) >= 0;
+    const expectedSize = hasExplicitSize ? Number(fileSize) : 0;
+    const expectedMtime = Number(lastModified) || 0;
+    const strictExact = Boolean(requireExactStat);
     const st = loadState();
     const wsDirs = (Array.isArray(workspaceRoots) ? workspaceRoots.slice(0, 12) : [])
       .map((u) => normalizeRawPath(u))
@@ -686,12 +691,14 @@ export function createBridge({ dataDir = '', pythonOverride = '', renderBackend 
       const norm = normalizeRawPath(item);
       if (!norm) continue;
       if (isAbsolute(norm) && isAllowedDropFile(norm)) return { ok: true, path: resolve(norm), matchType: 'exact' };
-      for (const r of allRoots) {
-        const absR = resolve(r);
-        const joined = resolve(absR, norm);
-        const rel = relative(absR, joined);
-        if (rel.startsWith('..') || isAbsolute(rel)) continue;
-        if (isAllowedDropFile(joined)) return { ok: true, path: joined, matchType: 'relative' };
+      if (!strictExact) {
+        for (const r of allRoots) {
+          const absR = resolve(r);
+          const joined = resolve(absR, norm);
+          const rel = relative(absR, joined);
+          if (rel.startsWith('..') || isAbsolute(rel)) continue;
+          if (isAllowedDropFile(joined)) return { ok: true, path: joined, matchType: 'relative' };
+        }
       }
     }
 
@@ -703,9 +710,16 @@ export function createBridge({ dataDir = '', pythonOverride = '', renderBackend 
       }
     }
     if (!targetName) return { ok: false, error: '未在拖放内容中识别到支持的文档或模板文件（.md / .tex / .docx / .cls / .zip / .txt）' };
+    if (strictExact && !hasExplicitSize) {
+      return { ok: false, error: `缺少文件大小元信息，无法安全核验「${targetName}」，请粘贴绝对路径打开` };
+    }
 
     const targetLower = targetName.toLowerCase();
     const matches = [];
+    const seenMatchKeys = new Set();
+    const normMatchKey = (p) => (process.platform === 'linux' ? p : p.toLowerCase());
+    const isExactStatMatch = (m) => m.sizeDiff === 0 && (expectedMtime <= 0 || m.timeDiff <= 5000);
+    let exactMatchCount = 0;
 
     function bfsSearch(roots, maxDepth, budgetMs, maxEntries) {
       const seenDirs = new Set();
@@ -713,14 +727,15 @@ export function createBridge({ dataDir = '', pythonOverride = '', renderBackend 
       for (const r of roots) {
         if (!r || !existsSync(r) || isInsideDataDir(r)) continue;
         const absR = resolve(r);
-        const k = process.platform === 'linux' ? absR : absR.toLowerCase();
+        const k = normMatchKey(absR);
         if (seenDirs.has(k)) continue;
         seenDirs.add(k);
         queue.push({ dir: absR, depth: 0 });
       }
       const deadline = Date.now() + budgetMs;
       let visited = 0;
-      while (queue.length > 0 && visited < maxEntries && Date.now() <= deadline && matches.length < 40) {
+      const matchCap = strictExact ? 200 : 40;
+      while (queue.length > 0 && visited < maxEntries && Date.now() <= deadline && matches.length < matchCap) {
         const { dir, depth } = queue.shift();
         let entries;
         try { entries = readdirSync(dir, { withFileTypes: true }); } catch { continue; }
@@ -730,16 +745,26 @@ export function createBridge({ dataDir = '', pythonOverride = '', renderBackend 
           const full = join(dir, ent.name);
           if (ent.isDirectory()) {
             if (depth < maxDepth && !SKIP_DIRS.has(ent.name) && !ent.name.startsWith('.') && !isInsideDataDir(full)) {
-              const k = process.platform === 'linux' ? full : full.toLowerCase();
+              const k = normMatchKey(full);
               if (!seenDirs.has(k)) { seenDirs.add(k); queue.push({ dir: full, depth: depth + 1 }); }
             }
           } else if (ent.isFile() && ent.name.toLowerCase() === targetLower && !isInsideDataDir(full)) {
             try {
               const fst = statSync(full);
-              const sizeDiff = fileSize > 0 ? Math.abs(fst.size - fileSize) : 0;
-              const timeDiff = lastModified > 0 ? Math.abs(fst.mtimeMs - lastModified) : 0;
-              matches.push({ path: full, sizeDiff, timeDiff, mtimeMs: fst.mtimeMs });
-              if (fileSize > 0 && sizeDiff === 0 && (lastModified <= 0 || timeDiff < 4000)) return;
+              const sizeDiff = (strictExact || expectedSize > 0) ? Math.abs(fst.size - expectedSize) : 0;
+              const timeDiff = expectedMtime > 0 ? Math.abs(fst.mtimeMs - expectedMtime) : 0;
+              const mk = normMatchKey(full);
+              if (!seenMatchKeys.has(mk)) {
+                seenMatchKeys.add(mk);
+                const entry = { path: full, sizeDiff, timeDiff, mtimeMs: fst.mtimeMs };
+                matches.push(entry);
+                if (strictExact && isExactStatMatch(entry)) exactMatchCount++;
+              }
+              if (strictExact) {
+                if (exactMatchCount >= 2) return;
+              } else if (expectedSize > 0 && sizeDiff === 0 && (expectedMtime <= 0 || timeDiff < 4000)) {
+                return;
+              }
             } catch {}
           }
         }
@@ -747,8 +772,38 @@ export function createBridge({ dataDir = '', pythonOverride = '', renderBackend 
     }
 
     bfsSearch(tier1, 2, 220, 6000);
-    if (!matches.length) bfsSearch([...tier1, ...tier2], 6, 850, 28000);
-    if (!matches.length) bfsSearch(tier3, 3, 220, 6000);
+    if (strictExact ? exactMatchCount < 2 : !matches.length) bfsSearch([...tier1, ...tier2], 6, 850, 28000);
+    if (strictExact ? exactMatchCount < 2 : !matches.length) bfsSearch(tier3, 3, 220, 6000);
+    if (strictExact) {
+      const seenExact = new Set();
+      const exactMatches = [];
+      for (const m of matches) {
+        if (!isExactStatMatch(m)) continue;
+        const k = normMatchKey(m.path);
+        if (seenExact.has(k)) continue;
+        seenExact.add(k);
+        exactMatches.push(m);
+      }
+      if (exactMatches.length === 1) {
+        return { ok: true, path: exactMatches[0].path, matchType: targetLower.endsWith('.docx') ? 'name-docx' : 'name', statVerified: true };
+      }
+      if (exactMatches.length > 1) {
+        exactMatches.sort((a, b) => a.timeDiff - b.timeDiff || b.mtimeMs - a.mtimeMs);
+        return {
+          ok: false,
+          ambiguous: true,
+          candidates: exactMatches.slice(0, 6).map((m) => m.path),
+          error: `找到 ${exactMatches.length} 个同名且大小一致的「${targetName}」，请通过「选择文件」或粘贴绝对路径确认具体位置`,
+        };
+      }
+      return {
+        ok: false,
+        statMismatch: matches.length > 0,
+        error: matches.length > 0
+          ? `工作区同名文件「${targetName}」与所选文件大小或修改时间不一致，为防误改已拦截，请粘贴目标文件绝对路径打开`
+          : `在扫描目录中未找到「${targetName}」，请点击左上角「选择文件」扫描其所在目录一次，或粘贴绝对路径打开`,
+      };
+    }
     if (matches.length > 0) {
       matches.sort((a, b) => a.sizeDiff - b.sizeDiff || a.timeDiff - b.timeDiff || b.mtimeMs - a.mtimeMs);
       return { ok: true, path: matches[0].path, matchType: targetLower.endsWith('.docx') ? 'name-docx' : 'name' };

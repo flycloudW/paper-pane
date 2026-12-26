@@ -769,14 +769,17 @@ export async function startServer(options = {}) {
       const rootParam = (url.searchParams.get('root') || '').trim();
       const clientHost = String(url.searchParams.get('host') || '').trim();
       const q = url.searchParams.get('q') || '';
-      const codexRoots = (!rootParam && clientHost === 'codex-app') ? discoverCodexWorkspaceRoots() : [];
-      const roots = rootParam
-        ? [rootParam]
-        : [...new Set([state.lastFile ? dirname(state.lastFile) : '', ...(state.scanRoots || []), ...codexRoots].filter(Boolean))];
-      if (rootParam && existsSync(rootParam)) {
-        bridge.saveState({ scanRoots: [...new Set([rootParam, ...(state.scanRoots || [])])].slice(0, 8) });
+      const codexRoots = clientHost === 'codex-app' ? discoverCodexWorkspaceRoots() : [];
+      const hasValidRoot = Boolean(rootParam && existsSync(rootParam));
+      const nextScanRoots = hasValidRoot
+        ? [...new Set([rootParam, ...(state.scanRoots || [])])].slice(0, 8)
+        : (state.scanRoots || []);
+      if (hasValidRoot) {
+        bridge.saveState({ scanRoots: nextScanRoots });
       }
-      return sendJson(res, 200, { ok: true, roots, files: bridge.scanMarkdownFiles(roots, q) });
+      const availableRoots = [...new Set([state.lastFile ? dirname(state.lastFile) : '', ...nextScanRoots, ...codexRoots].filter(Boolean))];
+      const roots = rootParam ? [rootParam] : availableRoots;
+      return sendJson(res, 200, { ok: true, roots, availableRoots, files: bridge.scanMarkdownFiles(roots, q) });
     }
 
     if (method === 'GET' && p === '/api/file') {

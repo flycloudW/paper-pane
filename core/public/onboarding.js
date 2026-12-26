@@ -9,6 +9,8 @@
     keyBound: false,
     mounted: false,
     isOpen: false,
+    hasExplicitCodexFlag: false,
+    isCodexHost: false,
     currentStep: 0,
     autoShowTimer: null,
     previousFocus: null,
@@ -162,6 +164,34 @@
     },
   ];
 
+  var CODEX_STEP1 = {
+    badge: STEPS[0].badge,
+    title: STEPS[0].title,
+    bullets: [
+      [
+        '点击「', { b: '选择文件' }, '」快速切换已同步的 Codex 工作区目录，或点「', { b: '浏览电脑…' }, '」从系统文件框选取 ',
+        { c: '.md' }, ' / ', { c: '.tex' }, ' / ', { c: '.docx' }, ' 原位编辑。',
+      ],
+      [
+        '复制本地路径后在空白处按 ', { k: 'Ctrl+V' }, ' 秒开，或在 ', { b: 'Codex 对话与文件栏' }, '直接点击文档唤起；导入格式模板请点顶部「', { c: '+' }, '」上传文件。',
+      ],
+    ],
+  };
+
+  function isCodexMode() {
+    if (state.hasExplicitCodexFlag) return Boolean(state.isCodexHost);
+    return Boolean(
+      state.isCodexHost
+      || (typeof window !== 'undefined' && window.__WORD_PREVIEW_HOST__ === 'codex-app')
+      || (global && global.__WORD_PREVIEW_HOST__ === 'codex-app')
+    );
+  }
+
+  function getStep(index) {
+    if (index === 0 && isCodexMode()) return CODEX_STEP1;
+    return STEPS[index];
+  }
+
   function iconDoc() {
     return svgIcon([
       { tag: 'path', attrs: { d: 'M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z' } },
@@ -185,7 +215,46 @@
     ], 'onb-ic');
   }
 
+  function buildStageStep1Codex() {
+    var topZone = el('div', { className: 'onb-drop-box' }, [
+      el('div', { className: 'onb-drop-left' }, [
+        el('span', { className: 'onb-drop-badge' }, [iconDoc()]),
+        el('div', null, [
+          el('div', { className: 'onb-drop-title', text: '选择文件 · 已同步 Codex 工作区' }),
+          el('div', { className: 'onb-drop-sub', text: '支持一键切换目录或「浏览电脑…」选取原位编辑' }),
+        ]),
+      ]),
+      el('div', { className: 'onb-ext-row' }, [
+        el('span', { className: 'onb-chip onb-chip-accent', text: '.md' }),
+        el('span', { className: 'onb-chip onb-chip-accent', text: '.tex' }),
+        el('span', { className: 'onb-chip onb-chip-accent', text: '.docx' }),
+      ]),
+    ]);
+    var bottomZone = el('div', { className: 'onb-drop-box is-format' }, [
+      el('div', { className: 'onb-drop-left' }, [
+        el('span', { className: 'onb-drop-badge' }, [iconTemplate()]),
+        el('div', null, [
+          el('div', { className: 'onb-drop-title', text: 'Ctrl+V 粘贴路径 · 或点击 Codex 对话文件' }),
+          el('div', { className: 'onb-drop-sub', text: '顶部「+」按钮可上传官方 Word / LaTeX 格式模板' }),
+        ]),
+      ]),
+      el('div', { className: 'onb-ext-row' }, [
+        el('span', { className: 'onb-chip onb-chip-violet', text: '顶部 +' }),
+        el('span', { className: 'onb-chip onb-chip-violet', text: '.docx/.cls' }),
+      ]),
+    ]);
+    var pasteBar = el('div', { className: 'onb-paste-bar' }, [
+      el('span', null, ['空白处按 ', el('kbd', { className: 'onb-kbd', text: 'Ctrl+V' }), ' 粘贴路径即开']),
+      el('span', { className: 'onb-chip', text: '浏览电脑选文件' }),
+    ]);
+    return el('div', { className: 'onb-stage' }, [
+      el('div', { className: 'onb-drop-pair' }, [topZone, bottomZone]),
+      pasteBar,
+    ]);
+  }
+
   function buildStageStep1() {
+    if (isCodexMode()) return buildStageStep1Codex();
     var topZone = el('div', { className: 'onb-drop-box' }, [
       el('div', { className: 'onb-drop-left' }, [
         el('span', { className: 'onb-drop-badge' }, [iconDoc()]),
@@ -396,7 +465,7 @@
     state.currentStep = clamped;
     if (!ensureMounted()) return;
 
-    var step = STEPS[clamped];
+    var step = getStep(clamped);
     var els = state.els;
     els.brandBadge.textContent = step.badge;
     els.stepCount.textContent = (clamped + 1) + ' / ' + STEPS.length;
@@ -604,6 +673,17 @@
 
   function init(opts) {
     var cfg = opts && typeof opts === 'object' ? opts : {};
+    if (typeof cfg.isCodexHost === 'boolean') {
+      state.hasExplicitCodexFlag = true;
+      state.isCodexHost = cfg.isCodexHost;
+    } else {
+      state.hasExplicitCodexFlag = false;
+      state.isCodexHost = Boolean(
+        (cfg && cfg.hostMode === 'codex-app')
+        || (typeof window !== 'undefined' && window.__WORD_PREVIEW_HOST__ === 'codex-app')
+        || (global && global.__WORD_PREVIEW_HOST__ === 'codex-app')
+      );
+    }
     state.callbacks.onOpenPicker = typeof cfg.onOpenPicker === 'function' ? cfg.onOpenPicker : null;
     state.callbacks.onOpenDemo = typeof cfg.onOpenDemo === 'function' ? cfg.onOpenDemo : null;
     state.callbacks.onJumpReview = typeof cfg.onJumpReview === 'function' ? cfg.onJumpReview : null;

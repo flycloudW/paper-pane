@@ -162,9 +162,10 @@
         <div class="welcome-card">
           <div class="welcome-badge">PaperPane · Markdown / LaTeX / Word 论文侧栏</div>
           <h2>锁定学校格式规范，所见即所得专注写内容</h2>
-          <p>支持从<b>系统文件夹直接拖入</b> <code>.md</code> / <code>.tex</code> / <code>.docx</code>，或在侧栏空白处按 <b><code>Ctrl+V</code> 粘贴路径</b>即可打开；<b>双击</b>段落原地改字、单击自由划词复制，支持离线 Cambria Math 公式、子代理一键改稿验收与改前历史备份。</p>
+          <p id="welcomeLead">支持从<b>系统文件夹直接拖入</b> <code>.md</code> / <code>.tex</code> / <code>.docx</code>，或在侧栏空白处按 <b><code>Ctrl+V</code> 粘贴路径</b>即可打开；<b>双击</b>段落原地改字、单击自由划词复制，支持离线 Cambria Math 公式、子代理一键改稿验收与改前历史备份。</p>
           <div class="welcome-actions">
             <button id="btnWelcomePick" class="btn btn-primary">选择 .md / .tex / .docx 文件</button>
+            <button id="btnWelcomePaste" class="btn btn-soft" type="button">粘贴路径打开</button>
             <button id="btnWelcomeImport" class="btn btn-soft">导入学校/期刊格式规范</button>
           </div>
           <div id="recentSection" class="recent-section hidden">
@@ -251,7 +252,10 @@
           <input id="scanRootInput" class="field" placeholder="扫描目录路径（如论文所在文件夹）" />
           <input id="fileSearchInput" class="field" placeholder="过滤文件名…" />
           <button id="btnScanFiles" class="btn btn-primary btn-sm">扫描</button>
+          <button id="btnNativeFilePick" class="btn btn-soft btn-sm" type="button" title="通过系统文件选择框选取本地 .md / .tex / .docx 文件，并自动匹配磁盘原路径">浏览电脑…</button>
+          <input id="nativeFilePickerInput" type="file" accept=".md,.markdown,.tex,.docx" hidden />
         </div>
+        <div id="fileQuickRoots" class="file-quick-roots hidden" aria-label="快捷工作区目录"></div>
         <div id="fileFilterBar" class="file-filter-bar">
           <button type="button" class="filter-chip active" data-ext="all">全部</button>
           <button type="button" class="filter-chip" data-ext="md">Markdown (.md)</button>

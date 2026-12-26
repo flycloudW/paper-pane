@@ -399,6 +399,7 @@
   let reviewQueue = null;
   let outlineRail = null;
   let hostWorkspaceRoots = [];
+  let knownScanRoots = [];
   let fileFilterExt = 'all';
   let cachedFileList = [];
 
@@ -1098,6 +1099,7 @@
   let saveQueuedKeepEditing = true;
   let lastSavedContent = '';
   let fileSessionSeq = 0;
+  let localOpenSeq = 0;
 
   function draftKey(p) { return `wp_draft_v1::${String(p || '').toLowerCase()}`; }
 
@@ -1159,13 +1161,40 @@
 
   let openingFileTarget = '';
 
-  async function openFile(filePath, autoPreview = false, { restoreSavedScroll = false } = {}) {
+  function syncHostTitle(title) {
+    const label = String(title || '').trim();
+    const codexBridge = getCodexBridge();
+    if (codexBridge && typeof codexBridge.setTitle === 'function') {
+      try { codexBridge.setTitle(label || 'PaperPane'); } catch {}
+    }
+    if (window.sidecar && window.sidecar.ui && typeof window.sidecar.ui.setTabTitle === 'function') {
+      try { window.sidecar.ui.setTabTitle(label ? `${label} · PaperPane` : 'PaperPane 论文侧栏'); } catch {}
+    }
+  }
+
+  let unboundDiscardArmedUntil = 0;
+
+  function confirmUnboundDiscard() {
+    if (state.filePath || !state.dirty) return true;
+    if (Date.now() > unboundDiscardArmedUntil) {
+      unboundDiscardArmedUntil = Date.now() + 8000;
+      toast('当前临时文档尚未绑定原路径且有修改，8 秒内再次操作将丢弃改动并切换', true);
+      return false;
+    }
+    unboundDiscardArmedUntil = 0;
+    return true;
+  }
+
+  async function openFile(filePath, autoPreview = false, { restoreSavedScroll = false, skipUnboundConfirm = false } = {}) {
     const p = String(filePath || '').trim();
     if (!p) return;
+    if (!skipUnboundConfirm && !confirmUnboundDiscard()) return;
+    ++localOpenSeq;
     if (openingFileTarget && isSameFilePath(openingFileTarget, p)) return;
     openingFileTarget = p;
     const mySeq = ++fileSessionSeq;
     conflictForceArmedUntil = 0;
+    unboundDiscardArmedUntil = 0;
     try {
       if (state.filePath && !isSameFilePath(state.filePath, p)) {
         if (state.docKind === 'docx' && paperEditor) {
@@ -1294,6 +1323,7 @@
   }
 
   async function closeCurrentFile() {
+    ++localOpenSeq;
     if (!state.filePath) { setMode('welcome'); loadRecentFiles(); return; }
     const prevPath = state.filePath;
     clearTimeout(autoSaveTimer);
@@ -2550,20 +2580,137 @@
     }
   }
 
+  function normRootKey(p) {
+    let s = String(p || '').trim();
+    if (!s) return '';
+    const isWinPlatform = Boolean(state.capabilities && state.capabilities.platform === 'win32');
+    const isWinPath = /^[A-Za-z]:(?:[\\/]|$)/.test(s) || /^\\\\/.test(s) || (isWinPlatform && s.includes('\\'));
+    if (isWinPath) {
+      s = s.replace(/\//g, '\\').replace(/\\+$/, '');
+      if (/^[A-Za-z]:$/.test(s)) s += '\\';
+      return s.toLowerCase();
+    }
+    s = s.replace(/\/+$/, '') || '/';
+    const isCaseSensitive = state.capabilities && state.capabilities.platform === 'linux';
+    return isCaseSensitive ? s : s.toLowerCase();
+  }
+
+  function buildUniqueRootLabels(roots) {
+    const segs = roots.map((p) => {
+      const raw = String(p || '').trim();
+      const trimmed = raw.replace(/[\\/]+$/, '');
+      if (!trimmed) return [raw || '/'];
+      const parts = trimmed.split(/[\\/]/).filter(Boolean);
+      return parts.length ? parts : [raw || '/'];
+    });
+    const depths = roots.map(() => 1);
+    const isCaseSensitive = Boolean(state.capabilities && state.capabilities.platform === 'linux');
+    const labelFor = (i) => {
+      const parts = segs[i];
+      if (depths[i] > parts.length) return String(roots[i] || '').trim() || '/';
+      return parts.slice(-depths[i]).join('/');
+    };
+    const maxSteps = Math.max(1, ...segs.map((s) => s.length)) + 1;
+    for (let step = 0; step < maxSteps; step++) {
+      const groups = new Map();
+      for (let i = 0; i < roots.length; i++) {
+        const lbl = labelFor(i);
+        const key = isCaseSensitive ? lbl : lbl.toLowerCase();
+        if (!groups.has(key)) groups.set(key, []);
+        groups.get(key).push(i);
+      }
+      let expanded = false;
+      for (const idxs of groups.values()) {
+        if (idxs.length <= 1) continue;
+        for (const idx of idxs) {
+          if (depths[idx] <= segs[idx].length) {
+            depths[idx] += 1;
+            expanded = true;
+          }
+        }
+      }
+      if (!expanded) break;
+    }
+    return roots.map((_, i) => labelFor(i));
+  }
+
+  function renderFileQuickRoots() {
+    const box = $('fileQuickRoots');
+    if (!box) return;
+    while (box.firstChild) box.removeChild(box.firstChild);
+    if (!knownScanRoots.length) {
+      box.classList.add('hidden');
+      return;
+    }
+    box.classList.remove('hidden');
+    const activeKey = normRootKey($('scanRootInput') ? $('scanRootInput').value : '');
+    const allBtn = document.createElement('button');
+    allBtn.type = 'button';
+    allBtn.className = `quick-root-chip${!activeKey ? ' is-active' : ''}`;
+    allBtn.setAttribute('aria-pressed', !activeKey ? 'true' : 'false');
+    allBtn.textContent = '全部目录';
+    allBtn.title = '扫描全部工作区目录';
+    allBtn.onclick = () => {
+      if ($('scanRootInput')) $('scanRootInput').value = '';
+      loadFileList();
+    };
+    box.appendChild(allBtn);
+    const visibleRoots = knownScanRoots.slice(0, 8);
+    const uniqueLabels = buildUniqueRootLabels(visibleRoots);
+    for (let i = 0; i < visibleRoots.length; i++) {
+      const dirPath = visibleRoots[i];
+      const isAct = Boolean(activeKey && normRootKey(dirPath) === activeKey);
+      const chip = document.createElement('button');
+      chip.type = 'button';
+      chip.className = `quick-root-chip${isAct ? ' is-active' : ''}`;
+      chip.setAttribute('aria-pressed', isAct ? 'true' : 'false');
+      chip.textContent = uniqueLabels[i];
+      chip.title = dirPath;
+      chip.onclick = () => {
+        if ($('scanRootInput')) $('scanRootInput').value = dirPath;
+        loadFileList();
+      };
+      box.appendChild(chip);
+    }
+  }
+
+  let fileListLoadSeq = 0;
+
   async function loadFileList() {
+    const myLoadSeq = ++fileListLoadSeq;
     const root = $('scanRootInput').value.trim();
     const q = $('fileSearchInput').value.trim();
     const list = $('fileList');
     list.innerHTML = '<div class="file-item"><div class="fpath">正在扫描…</div></div>';
+    renderFileQuickRoots();
     try {
       const qs = new URLSearchParams();
       if (root) qs.set('root', root);
       if (q) qs.set('q', q);
       if (isCodexAppHost()) qs.set('host', 'codex-app');
       const res = await api(`/api/files?${qs.toString()}`);
+      if (myLoadSeq !== fileListLoadSeq) return;
+      const nextRoots = Array.isArray(res.availableRoots)
+        ? res.availableRoots
+        : (!root && Array.isArray(res.roots) ? res.roots : null);
+      if (nextRoots) {
+        const seen = new Set();
+        const deduped = [];
+        for (const r of nextRoots) {
+          const s = typeof r === 'string' ? r.trim() : '';
+          if (!s) continue;
+          const k = normRootKey(s);
+          if (!k || seen.has(k)) continue;
+          seen.add(k);
+          deduped.push(s);
+        }
+        knownScanRoots = deduped;
+      }
+      renderFileQuickRoots();
       cachedFileList = res.files || [];
       renderFileListItems();
     } catch (err) {
+      if (myLoadSeq !== fileListLoadSeq) return;
       list.innerHTML = '';
       const item = document.createElement('div');
       item.className = 'file-item';
@@ -2762,23 +2909,78 @@
       });
     }
 
+    const openPathInputValue = async (rawVal) => {
+      const cleaned = String(rawVal ?? $('filePathInput').value ?? '')
+        .trim()
+        .replace(/^["'`]+|["'`]+$/g, '')
+        .trim();
+      if (!cleaned) return;
+      $('filePathInput').value = cleaned;
+      const needsResolve = /^file:\/\//i.test(cleaned)
+        || !/^(?:[A-Za-z]:[\\/]|\/|\\\\)/.test(cleaned)
+        || /(?::\d+(?::\d+)?|#L\d+.*)$/i.test(cleaned);
+      if (needsResolve) {
+        const handled = await tryOpenPastedCandidates(cleaned, null);
+        if (handled) return;
+      }
+      await openFile(cleaned, false);
+    };
+
     $('btnTogglePathEdit').onclick = () => {
       $('pathInputBar').classList.toggle('hidden');
       if (!$('pathInputBar').classList.contains('hidden')) $('filePathInput').focus();
     };
     if ($('btnCloseFile')) $('btnCloseFile').onclick = () => closeCurrentFile().catch((e) => toast(e.message, true));
     $('btnClosePathBar').onclick = () => $('pathInputBar').classList.add('hidden');
-    $('btnOpenPath').onclick = () => openFile($('filePathInput').value, false).catch((e) => toast(e.message, true));
+    $('btnOpenPath').onclick = () => openPathInputValue($('filePathInput').value).catch((e) => toast(e.message, true));
     $('filePathInput').addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') openFile($('filePathInput').value, false).catch((err) => toast(err.message, true));
+      if (e.key === 'Enter') openPathInputValue($('filePathInput').value).catch((err) => toast(err.message, true));
+    });
+    $('filePathInput').addEventListener('paste', (e) => {
+      const cd = e.clipboardData;
+      if (!cd) return;
+      const inp = $('filePathInput');
+      const file = cd.files && cd.files[0] ? cd.files[0] : null;
+      const rawTxt = cd.getData('text/uri-list') || cd.getData('text/plain') || '';
+      const cleanedTxt = String(rawTxt || '').trim().replace(/^["'`]+|["'`]+$/g, '').trim();
+      const isSupportedFile = Boolean(file && /\.(?:md|markdown|tex|docx)$/i.test(file.name || ''));
+      const curVal = inp ? inp.value : '';
+      const isAbsOrUri = /^(?:file:\/\/|[A-Za-z]:[\\/]|\\\\|\/|~\/)/i.test(cleanedTxt);
+      const isFullReplace = !curVal || (inp.selectionStart === 0 && inp.selectionEnd === curVal.length);
+      if (!isSupportedFile && !(looksLikeDocPathClipboard(rawTxt) && (isAbsOrUri || isFullReplace))) return;
+      e.preventDefault();
+      if (cleanedTxt && inp) inp.value = cleanedTxt;
+      tryOpenPastedCandidates(cleanedTxt, file);
     });
 
     $('btnPickFile').onclick = () => { closeAgentModelPopover(false); $('fileModal').classList.remove('hidden'); loadFileList(); };
     $('btnWelcomePick').onclick = () => { closeAgentModelPopover(false); $('fileModal').classList.remove('hidden'); loadFileList(); };
+    if ($('btnWelcomePaste')) $('btnWelcomePaste').onclick = () => openFromClipboardText();
     $('btnWelcomeImport').onclick = openFormatModal;
     $('btnImportFormat').onclick = openFormatModal;
     $('btnScanFiles').onclick = () => loadFileList();
+    if ($('scanRootInput')) $('scanRootInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') loadFileList(); });
     $('fileSearchInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') loadFileList(); });
+    if ($('btnNativeFilePick')) {
+      $('btnNativeFilePick').onclick = () => {
+        const inp = $('nativeFilePickerInput');
+        if (inp) inp.click();
+      };
+    }
+    if ($('nativeFilePickerInput')) {
+      $('nativeFilePickerInput').addEventListener('change', async (e) => {
+        const inp = e.target;
+        const file = inp && inp.files && inp.files[0] ? inp.files[0] : null;
+        if (!file) return;
+        try {
+          await openLocalFileObject(file, file.path ? [file.path] : []);
+        } catch (err) {
+          toast(`无法打开所选文件: ${err.message}`, true);
+        } finally {
+          inp.value = '';
+        }
+      });
+    }
 
     $('mdEditor').addEventListener('input', () => { state.dirty = true; updateMeta(); scheduleAutoSave(1000); });
     $('mdEditor').addEventListener('keydown', (e) => {
@@ -3128,6 +3330,129 @@
     toast('格式区支持 .txt/.md 格式要求、.docx Word 模板或 .tex/.cls/.zip 期刊模板', true);
   }
 
+  async function openLocalFileObject(file, candidates = []) {
+    const myLocalSeq = ++localOpenSeq;
+    const startFileSeq = fileSessionSeq;
+    const isStale = () => myLocalSeq !== localOpenSeq || startFileSeq !== fileSessionSeq;
+    const candList = Array.isArray(candidates) ? candidates.filter(Boolean) : [];
+    if (file && file.path && !candList.includes(file.path)) candList.unshift(file.path);
+
+    const guardSwitchAway = async (nextResolvedPath = '') => {
+      if (nextResolvedPath && state.filePath && isSameFilePath(state.filePath, nextResolvedPath)) return true;
+      if (state.docKind === 'docx' && paperEditor && paperEditor.isEditing()) {
+        if (typeof paperEditor.flushActiveCommit === 'function') await paperEditor.flushActiveCommit();
+        else paperEditor.commitActive(false);
+        await docxPatchChain.catch(() => {});
+        if (isStale()) return false;
+        if (paperEditor.isEditing()) {
+          toast('当前 Word 段落仍有未落盘改动，已取消切换', true);
+          return false;
+        }
+      } else if (state.filePath && state.docKind === 'docx') {
+        await docxPatchChain.catch(() => {});
+        if (isStale()) return false;
+      } else if (state.filePath && state.dirty) {
+        const savedOk = await saveFile({ silent: true, keepEditing: false }).catch((err) => {
+          toast(`保存当前文档失败，已取消切换: ${err && err.message ? err.message : err}`, true);
+          return false;
+        });
+        if (isStale() || !savedOk) return false;
+      } else if (!state.filePath && state.dirty) {
+        if (!confirmUnboundDiscard()) return false;
+      }
+      return true;
+    };
+
+    let resolvedPath = '';
+    try {
+      const res = await api('/api/file/resolve', {
+        method: 'POST',
+        body: {
+          candidates: candList,
+          workspaceRoots: hostWorkspaceRoots,
+          fileName: file ? file.name : '',
+          fileSize: file ? file.size : 0,
+          lastModified: file ? file.lastModified : 0,
+          requireExactStat: Boolean(file && !file.path),
+        },
+      });
+      if (isStale()) return false;
+      resolvedPath = (res && res.path) || '';
+      if (!resolvedPath) throw new Error('未能匹配到本地磁盘路径');
+    } catch (resolveErr) {
+      if (isStale()) return false;
+      if (file && /\.(md|markdown|tex|txt)$/i.test(file.name)) {
+        if ($('fileModal')) $('fileModal').classList.add('hidden');
+        if (!(await guardSwitchAway(''))) return false;
+        const txt = await file.text();
+        if (isStale()) return false;
+        clearTimeout(autoSaveTimer);
+        ++fileSessionSeq;
+        openingFileTarget = '';
+        conflictForceArmedUntil = 0;
+        unboundDiscardArmedUntil = 0;
+        lastConflictDiskHash = '';
+        state.filePath = '';
+        resetReadingScrollState('', true);
+        state.docKind = /\.tex$/i.test(file.name) ? 'tex' : 'md';
+        state.figureTags = {};
+        state.figureTagItems = [];
+        state.blockTags = {};
+        state.proposals = [];
+        activePaperSelection = '';
+        applyBookmarkState(null);
+        state.contentHash = '';
+        state.assetsStamp = '';
+        state.tagsStamp = '';
+        state.historyStamp = '';
+        state.mtimeMs = 0;
+        state.eol = txt.includes('\r\n') ? '\r\n' : '\n';
+        state.dirty = true;
+        lastSavedContent = '';
+        clearBlobUrls();
+        $('filePathInput').value = '';
+        $('pagesContainer').innerHTML = '';
+        $('floatingBar').classList.add('hidden');
+        $('pathInputBar').classList.add('hidden');
+        if (historyPanel) { historyPanel.close(); historyPanel.updateBadge(0); }
+        if (formatChecker) formatChecker.close();
+        if (reviewQueue) reviewQueue.clear();
+        if (outlineRail) outlineRail.clear();
+        closeMoreMenu();
+        closeAgentModelPopover();
+        syncDocxUiBar();
+        $('fileNameLabel').textContent = `${file.name} (未绑定路径)`;
+        $('fileNameLabel').title = '';
+        $('mdEditor').value = txt;
+        if (paperEditor) paperEditor.syncFromSource(txt, { nextPath: `__unbound__:${fileSessionSeq}:${file.name}`, preset: getActivePreset() });
+        setMode('paper');
+        updateMeta();
+        syncHostTitle(file.name);
+        emitCodexContextUpdate('');
+        toast(`已以临时模式打开「${file.name}」（未匹配到磁盘原路径；如需原位保存，请先通过「选择文件」或粘贴绝对路径打开原文件）`);
+        return true;
+      }
+      if (file && /\.docx$/i.test(file.name)) {
+        if ($('fileModal')) $('fileModal').classList.add('hidden');
+        $('pathInputBar').classList.remove('hidden');
+        $('filePathInput').focus();
+        const detail = resolveErr && typeof resolveErr.message === 'string' ? resolveErr.message.trim() : '';
+        const msg = detail && !/^请求失败 \(\d+\)$/.test(detail) && !/^HTTP \d+$/.test(detail)
+          ? detail
+          : `未在已扫描目录找到「${file.name}」：请点「选择文件」扫描该目录一次，或在此粘贴其绝对路径打开`;
+        toast(msg, true);
+        return false;
+      }
+      throw resolveErr;
+    }
+
+    if ($('fileModal')) $('fileModal').classList.add('hidden');
+    if (!(await guardSwitchAway(resolvedPath))) return false;
+    await openFile(resolvedPath, false, { skipUnboundConfirm: true });
+    if (isSameFilePath(state.filePath, resolvedPath) && state.mode === 'edit' && $('mdEditor')) $('mdEditor').focus();
+    return true;
+  }
+
   function bindDragAndDrop() {
     let draggingInsideEditor = false;
     let lastHoverZone = 'edit';
@@ -3209,7 +3534,6 @@
       e.stopPropagation();
       const targetZone = zoneAtPoint(e.clientX, e.clientY);
       hideOverlay();
-      if (dropBusy) return;
 
       const dt = e.dataTransfer;
       if (!dt) return;
@@ -3218,76 +3542,24 @@
         toast('未在拖入内容中检测到文件或路径链接（若是外部窗口拖入被系统拦截，可点左上角「选择文件」或粘贴路径打开）', true);
         return;
       }
-      dropBusy = true;
+
+      if (targetZone === 'format') {
+        if (dropBusy) return;
+        dropBusy = true;
+        try {
+          await handleFormatZoneDrop(file, candidates);
+        } catch (err) {
+          toast(`无法打开拖入内容: ${err.message}`, true);
+        } finally {
+          dropBusy = false;
+        }
+        return;
+      }
 
       try {
-        if (targetZone === 'format') {
-          await handleFormatZoneDrop(file, candidates);
-          return;
-        }
-
-        let resolvedPath = '';
-        try {
-          const res = await api('/api/file/resolve', {
-            method: 'POST',
-            body: {
-              candidates,
-              workspaceRoots: hostWorkspaceRoots,
-              fileName: file ? file.name : '',
-              fileSize: file ? file.size : 0,
-              lastModified: file ? file.lastModified : 0,
-            },
-          });
-          resolvedPath = res.path || '';
-        } catch (resolveErr) {
-          if (file && /\.(md|markdown|tex|txt)$/i.test(file.name)) {
-            if (state.dirty) await saveFile({ silent: true, keepEditing: false }).catch(() => {});
-            const txt = await file.text();
-            ++fileSessionSeq;
-            state.filePath = '';
-            resetReadingScrollState('', true);
-            state.docKind = /\.tex$/i.test(file.name) ? 'tex' : 'md';
-            state.figureTags = {};
-            state.blockTags = {};
-            state.proposals = [];
-            applyBookmarkState(null);
-            state.contentHash = '';
-            state.historyStamp = '';
-            state.mtimeMs = 0;
-            state.dirty = true;
-            lastSavedContent = '';
-            if (historyPanel) { historyPanel.close(); historyPanel.updateBadge(0); }
-            if (formatChecker) formatChecker.close();
-            if (reviewQueue) reviewQueue.clear();
-            syncDocxUiBar();
-            $('fileNameLabel').textContent = `${file.name} (未绑定路径)`;
-            $('mdEditor').value = txt;
-            if (paperEditor) paperEditor.syncFromSource(txt, { nextPath: file.name, preset: getActivePreset() });
-            setMode('paper');
-            updateMeta();
-            toast('已打开文件内容（浏览器未暴露原路径，点右上角铅笔粘贴路径即可绑定保存）');
-            return;
-          }
-          if (file && /\.docx$/i.test(file.name)) {
-            $('pathInputBar').classList.remove('hidden');
-            $('filePathInput').focus();
-            toast(`未在已知目录找到「${file.name}」：请点左上角「选择文件」扫描该目录一次，或在此粘贴其绝对路径`, true);
-            return;
-          }
-          throw resolveErr;
-        }
-
-        if (resolvedPath) {
-          if (state.dirty && !isSameFilePath(state.filePath, resolvedPath)) {
-            await saveFile({ silent: true, keepEditing: false });
-          }
-          await openFile(resolvedPath, false);
-          if (state.mode === 'edit') $('mdEditor').focus();
-        }
+        await openLocalFileObject(file, candidates);
       } catch (err) {
         toast(`无法打开拖入内容: ${err.message}`, true);
-      } finally {
-        dropBusy = false;
       }
     }, true);
   }
@@ -4087,29 +4359,50 @@
   function looksLikeDocPathClipboard(rawText) {
     const trimmed = String(rawText || '').trim();
     if (!trimmed || trimmed.length > 512) return false;
-    const lines = trimmed.split(/\r?\n/).map((l) => l.trim().replace(/^["'`]+|["'`]+$/g, '')).filter(Boolean);
+    const lines = trimmed
+      .split(/\r?\n/)
+      .map((l) => l.trim().replace(/^["'`]+|["'`]+$/g, '').trim())
+      .filter(Boolean);
     if (!lines.length || lines.length > 5) return false;
-    return lines.every((ln) => (
-      /^file:\/\//i.test(ln) ||
-      (/^(?:[A-Za-z]:[\\/]|\/|~\/|\.\.?[\\/]|[^<>|*?]+\.(?:md|markdown|tex|docx)$)/i.test(ln) && /\.(?:md|markdown|tex|docx)(?:[#?].*)?$/i.test(ln))
-    ));
+    const remoteSchemeRe = /^(?:https?|ftp|mailto|data|javascript):/i;
+    const fileUriDocRe = /^file:\/\/\/?.+\.(?:md|markdown|tex|docx)(?:[#?].*)?$/i;
+    const hasPathIndicatorRe = /^(?:[A-Za-z]:[\\/]|\\\\|\/|~\/|\.\.?[\\/])|[\\/]/;
+    const docSuffixRe = /\.(?:md|markdown|tex|docx)(?::\d+(?::\d+)?|[#?].*)?$/i;
+    return lines.every((ln) => {
+      if (remoteSchemeRe.test(ln)) return false;
+      if (/^file:\/\//i.test(ln)) return fileUriDocRe.test(ln);
+      if (!hasPathIndicatorRe.test(ln) || !docSuffixRe.test(ln)) return false;
+      const pathPart = ln.replace(/(?::\d+(?::\d+)?|[#?].*)$/, '');
+      return !/[<>|*?]/.test(pathPart);
+    });
   }
 
   async function tryOpenPastedCandidates(rawText, file = null) {
-    const text = String(rawText || '').trim().replace(/^["'`]+|["'`]+$/g, '');
+    const text = String(rawText || '').trim().replace(/^["'`]+|["'`]+$/g, '').trim();
     const looksLikeDoc = Boolean(
       (file && /\.(?:md|markdown|tex|docx)$/i.test(file.name || '')) ||
       looksLikeDocPathClipboard(text)
     );
     if (!looksLikeDoc) return false;
+    if (file && !file.path && !text) {
+      try {
+        await openLocalFileObject(file, []);
+      } catch (err) {
+        toast(`无法打开粘贴的文件: ${err && err.message ? err.message : err}`, true);
+      }
+      return true;
+    }
     const candidates = [];
     if (file && file.path) candidates.push(file.path);
     if (text) {
       for (const ln of text.split(/\r?\n/)) {
-        const clean = ln.trim().replace(/^["'`]+|["'`]+$/g, '');
+        const clean = ln.trim().replace(/^["'`]+|["'`]+$/g, '').trim();
         if (clean) candidates.push(clean);
       }
     }
+    const myLocalSeq = ++localOpenSeq;
+    const startFileSeq = fileSessionSeq;
+    const isStale = () => myLocalSeq !== localOpenSeq || startFileSeq !== fileSessionSeq;
     try {
       const res = await api('/api/file/resolve', {
         method: 'POST',
@@ -4119,13 +4412,16 @@
           fileName: file ? file.name : '',
           fileSize: file ? file.size : 0,
           lastModified: file ? file.lastModified : 0,
+          requireExactStat: Boolean(file && !file.path),
         },
       });
+      if (isStale()) return true;
       if (res && res.path) {
         await openFile(res.path, false);
         return true;
       }
     } catch (err) {
+      if (isStale()) return true;
       toast(`未找到粘贴的路径对应的文档: ${err.message}`, true);
       return true;
     }
@@ -4481,13 +4777,44 @@
     if (isCodexAppHost()) {
       const customInp = $('customModelInput');
       if (customInp) customInp.placeholder = '输入自定义模型 ID（如 gpt-6.2-sol）';
+      const welcomeLead = $('welcomeLead');
+      if (welcomeLead) {
+        while (welcomeLead.firstChild) welcomeLead.removeChild(welcomeLead.firstChild);
+        const mk = (tag, text) => {
+          const node = document.createElement(tag);
+          if (text !== undefined) node.textContent = text;
+          return node;
+        };
+        const bCtrlV = mk('b');
+        bCtrlV.append(mk('code', 'Ctrl+V'), document.createTextNode(' 粘贴路径'));
+        welcomeLead.append(
+          document.createTextNode('支持点击'),
+          mk('b', '「选择文件」'),
+          document.createTextNode('（已同步 Codex 工作区）、'),
+          mk('b', '「浏览电脑…」'),
+          document.createTextNode('或按 '),
+          bCtrlV,
+          document.createTextNode('打开 '),
+          mk('code', '.md'),
+          document.createTextNode(' / '),
+          mk('code', '.tex'),
+          document.createTextNode(' / '),
+          mk('code', '.docx'),
+          document.createTextNode('，也可在 Codex 对话与文件栏直接点击文档唤起；'),
+          mk('b', '双击'),
+          document.createTextNode('段落原地改字、单击自由划词复制，支持离线 Cambria Math 公式、子代理一键改稿验收与改前历史备份。'),
+        );
+      }
     }
     if (isCodexAppHost() && reviewQueue && typeof reviewQueue.setHostMode === 'function') {
       reviewQueue.setHostMode('codex-app', null);
     }
     if (window.PaperPaneOnboarding && typeof window.PaperPaneOnboarding.init === 'function') {
+      const codexHost = isCodexAppHost();
       window.PaperPaneOnboarding.init({
-        autoShow: !isCodexAppHost(),
+        autoShow: !codexHost,
+        isCodexHost: codexHost,
+        hostMode: codexHost ? 'codex-app' : (state.hostMode || ''),
         onOpenPicker: () => { $('fileModal').classList.remove('hidden'); loadFileList(); },
         onJumpReview: () => {
           if (!state.filePath) return toast('请先打开一个论文文档后再使用子代理审阅');

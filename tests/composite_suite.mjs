@@ -1,10 +1,11 @@
 #!/usr/bin/env node
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import vm from 'node:vm';
 import { detectCapabilities, detectPython } from '../core/lib/env.mjs';
 import { loadFigureTags } from '../core/lib/figure-tags.mjs';
 import { HOT_RELOAD_EXIT_CODE, startBackendWatcher } from '../core/lib/hot-reload.mjs';
@@ -1824,7 +1825,7 @@ async function testCodexMcpAppsAndPluginBundle(root) {
       }) + '\n',
       JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list' }) + '\n',
       JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'resources/list' }) + '\n',
-      JSON.stringify({ jsonrpc: '2.0', id: 4, method: 'resources/read', params: { uri: 'ui://paper-pane/file-v2' } }) + '\n',
+      JSON.stringify({ jsonrpc: '2.0', id: 4, method: 'resources/read', params: { uri: 'ui://paper-pane/file-v3' } }) + '\n',
       JSON.stringify({
         jsonrpc: '2.0', id: 5, method: 'tools/call',
         params: {
@@ -1862,17 +1863,33 @@ async function testCodexMcpAppsAndPluginBundle(root) {
           arguments: { method: 'GET', path: '/index.html' },
         },
       }) + '\n',
+      JSON.stringify({ jsonrpc: '2.0', id: 10, method: 'resources/read', params: { uri: 'ui://paper-pane/file-v2' } }) + '\n',
+      JSON.stringify({ jsonrpc: '2.0', id: 11, method: 'resources/read', params: { uri: 'ui://paper-pane/thread-v1' } }) + '\n',
     ], { MD_WORD_PREVIEW_PORT: String(srv.port) });
     assert.equal(rpcOut.code, 0, rpcOut.stderr);
     const msgs = rpcOut.stdout.trim().split(/\r?\n/).map((l) => JSON.parse(l));
     const initRes = msgs.find((m) => m.id === 1).result;
     assert.ok(initRes.capabilities.extensions && initRes.capabilities.extensions['io.modelcontextprotocol/ui'], 'Must advertise MCP UI extension');
+    assert.equal(initRes.serverInfo.version, '2.4.2', 'MCP serverInfo.version must be 2.4.2');
+
+    const { UI_SURFACES, resolveSurfaceByUri } = await import('../mcp/codex-app-shell.mjs');
+    assert.deepEqual(UI_SURFACES, {
+      file: 'ui://paper-pane/file-v3',
+      thread: 'ui://paper-pane/thread-v3',
+      global: 'ui://paper-pane/global-v3',
+    });
+    for (const s of ['file', 'thread', 'global']) {
+      assert.equal(resolveSurfaceByUri(`ui://paper-pane/${s}-v3`), s);
+      assert.equal(resolveSurfaceByUri(`ui://paper-pane/${s}-v2`), s);
+      assert.equal(resolveSurfaceByUri(`ui://paper-pane/${s}-v1`), s);
+    }
+    assert.equal(resolveSurfaceByUri('ui://paper-pane/file-v99'), '');
 
     const tools = msgs.find((m) => m.id === 2).result.tools;
     assert.equal(tools.length, 21, `Expected 21 tools in MCP Apps mode, got ${tools.length}`);
     const openFileTool = tools.find((t) => t.name === 'paperpane_open_file');
     assert.deepEqual(openFileTool._meta['openai/ui'].entrypoints[0].extensions, ['.docx', '.md', '.tex']);
-    assert.equal(openFileTool._meta.ui.resourceUri, 'ui://paper-pane/file-v2');
+    assert.equal(openFileTool._meta.ui.resourceUri, 'ui://paper-pane/file-v3');
     const threadTool = tools.find((t) => t.name === 'paperpane_thread_editor');
     assert.ok(threadTool.inputSchema.properties.file_path, 'paperpane_thread_editor must declare optional file_path');
     const rpcTool = tools.find((t) => t.name === 'paperpane_rpc_fetch');
@@ -1880,18 +1897,37 @@ async function testCodexMcpAppsAndPluginBundle(root) {
 
     const resources = msgs.find((m) => m.id === 3).result.resources;
     assert.equal(resources.length, 3, `Expected 3 UI resources, got ${resources.length}`);
+    assert.deepEqual(resources.map((r) => r.uri), [
+      'ui://paper-pane/file-v3',
+      'ui://paper-pane/thread-v3',
+      'ui://paper-pane/global-v3',
+    ]);
 
     const readRes = msgs.find((m) => m.id === 4).result.contents[0];
     assert.equal(readRes.mimeType, 'text/html;profile=mcp-app');
     assert.ok(!/<iframe\b/i.test(readRes.text), 'Single-file Codex MCP App must not use nested iframe');
+    assert.ok(!/<iframe\b[^>]*127\.0\.0\.1/i.test(readRes.text), 'Single-file Codex MCP App must not contain 127.0.0.1 loopback iframe');
     assert.ok(!/<script\s+src=/i.test(readRes.text), 'All scripts must be inlined in single-file MCP App');
+    assert.ok(!/<script\b[^>]*\bsrc=["']https?:\/\//i.test(readRes.text), 'Single-file Codex MCP App must contain zero external http(s) <script> tags');
     assert.ok(!/<link\s+rel=["']stylesheet["']/i.test(readRes.text), 'All stylesheets must be inlined in single-file MCP App');
+    assert.ok(!/<link\b[^>]*\bhref=["']https?:\/\//i.test(readRes.text), 'Single-file Codex MCP App must contain zero external http(s) <link> tags');
+    for (const parityId of ['welcomeLead', 'btnWelcomePaste', 'btnNativeFilePick', 'nativeFilePickerInput', 'fileQuickRoots']) {
+      assert.ok(readRes.text.includes(`id="${parityId}"`), `Single-file Codex MCP App HTML missing id="${parityId}"`);
+    }
     const scriptBlocks = [...readRes.text.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/gi)];
     assert.ok(scriptBlocks.length >= 10, `Expected >=10 inlined scripts, got ${scriptBlocks.length}`);
     new Function(scriptBlocks[0][1]);
     assert.ok(scriptBlocks[0][1].includes('paperpane_rpc_fetch') && scriptBlocks[0][1].includes('/[\\\\/]/'));
+    assert.ok(scriptBlocks[0][1].includes("version: '2.4.2'"), 'Codex MCP App ui/initialize appInfo.version must be 2.4.2');
     assert.deepEqual(readRes._meta.ui.csp.frameDomains, [], 'Single-file MCP App needs no frameDomains');
     assert.deepEqual(readRes._meta.ui.csp.connectDomains, [], 'Single-file MCP App needs no connectDomains');
+
+    const readV2 = msgs.find((m) => m.id === 10).result.contents[0];
+    const readV1 = msgs.find((m) => m.id === 11).result.contents[0];
+    assert.equal(readV2.uri, 'ui://paper-pane/file-v2');
+    assert.equal(readV2.mimeType, 'text/html;profile=mcp-app');
+    assert.equal(readV1.uri, 'ui://paper-pane/thread-v1');
+    assert.equal(readV1.mimeType, 'text/html;profile=mcp-app');
 
     const openCall = msgs.find((m) => m.id === 5).result;
     assert.equal(openCall.isError, false, JSON.stringify(openCall));
@@ -1964,12 +2000,230 @@ async function testCodexMcpAppsAndPluginBundle(root) {
     const cdxRoots = discoverCodexWorkspaceRoots(mockCfg);
     assert.deepEqual(cdxRoots, [resolve(mockProjDir)]);
 
+    // 4b. Sandboxed <input type="file"> fallback: resolveDroppedTarget({ workspaceRoots, fileName, fileSize })
+    //     without file.path resolves the exact local fixture .docx cleanly (including fileSize disambiguation)
+    const fixtureDocx = join(REPO, 'tests', 'fixtures', 'sample_paper.docx');
+    const fixtureSize = statSync(fixtureDocx).size;
+    const pickedFixture = srv.bridge.resolveDroppedTarget({
+      workspaceRoots: [join(REPO, 'tests')],
+      fileName: 'sample_paper.docx',
+      fileSize: fixtureSize,
+    });
+    assert.equal(pickedFixture.ok, true, JSON.stringify(pickedFixture));
+    assert.equal(resolve(pickedFixture.path).toLowerCase(), resolve(fixtureDocx).toLowerCase(), JSON.stringify(pickedFixture));
+    assert.equal(pickedFixture.matchType, 'name-docx', JSON.stringify(pickedFixture));
+
+    const decoyDir = join(workDir, 'a_decoy');
+    const realDir = join(workDir, 'b_real');
+    mkdirSync(decoyDir, { recursive: true });
+    mkdirSync(realDir, { recursive: true });
+    writeFileSync(join(decoyDir, 'sample_paper.docx'), Buffer.from('wrong-size-decoy'));
+    const realCopyDocx = join(realDir, 'sample_paper.docx');
+    writeFileSync(realCopyDocx, readFileSync(fixtureDocx));
+    const pickedBySize = srv.bridge.resolveDroppedTarget({
+      workspaceRoots: [workDir],
+      fileName: 'sample_paper.docx',
+      fileSize: fixtureSize,
+    });
+    assert.equal(pickedBySize.ok, true, JSON.stringify(pickedBySize));
+    assert.equal(resolve(pickedBySize.path).toLowerCase(), resolve(realCopyDocx).toLowerCase(), JSON.stringify(pickedBySize));
+
+    // 4c. Strict stat verification (requireExactStat: true): exact hit, 1-byte decoy rejection, ambiguous duplicate rejection
+    const fixtureBuf = readFileSync(fixtureDocx);
+    const exactDir = join(root, 'codex_stat_exact');
+    mkdirSync(exactDir, { recursive: true });
+    const exactDocx = join(exactDir, 'codex_exact_stat_target.docx');
+    writeFileSync(exactDocx, fixtureBuf);
+    const exactStat = statSync(exactDocx);
+    const exactOk = srv.bridge.resolveDroppedTarget({
+      workspaceRoots: [exactDir],
+      fileName: 'codex_exact_stat_target.docx',
+      fileSize: exactStat.size,
+      lastModified: exactStat.mtimeMs,
+      requireExactStat: true,
+    });
+    assert.equal(exactOk.ok, true, JSON.stringify(exactOk));
+    assert.equal(exactOk.statVerified, true, JSON.stringify(exactOk));
+    assert.equal(resolve(exactOk.path).toLowerCase(), resolve(exactDocx).toLowerCase(), JSON.stringify(exactOk));
+
+    const mismatchDir = join(root, 'codex_stat_mismatch');
+    mkdirSync(mismatchDir, { recursive: true });
+    writeFileSync(join(mismatchDir, 'codex_mismatch_1byte_decoy.docx'), Buffer.from('x'));
+    const mismatchRes = srv.bridge.resolveDroppedTarget({
+      workspaceRoots: [mismatchDir],
+      fileName: 'codex_mismatch_1byte_decoy.docx',
+      fileSize: fixtureSize,
+      lastModified: exactStat.mtimeMs,
+      requireExactStat: true,
+    });
+    assert.equal(mismatchRes.ok, false, JSON.stringify(mismatchRes));
+    assert.equal(mismatchRes.statMismatch, true, JSON.stringify(mismatchRes));
+
+    const ambigRoot = join(root, 'codex_stat_ambig');
+    const ambigSubA = join(ambigRoot, 'sub_a');
+    const ambigSubB = join(ambigRoot, 'sub_b');
+    mkdirSync(ambigSubA, { recursive: true });
+    mkdirSync(ambigSubB, { recursive: true });
+    const ambigDocA = join(ambigSubA, 'codex_ambig_copy.docx');
+    const ambigDocB = join(ambigSubB, 'codex_ambig_copy.docx');
+    writeFileSync(ambigDocA, fixtureBuf);
+    writeFileSync(ambigDocB, fixtureBuf);
+    const sharedStamp = new Date(Math.floor(Date.now() / 1000) * 1000 - 5000);
+    utimesSync(ambigDocA, sharedStamp, sharedStamp);
+    utimesSync(ambigDocB, sharedStamp, sharedStamp);
+    const ambigStat = statSync(ambigDocA);
+    const ambigRes = srv.bridge.resolveDroppedTarget({
+      workspaceRoots: [ambigRoot],
+      fileName: 'codex_ambig_copy.docx',
+      fileSize: ambigStat.size,
+      lastModified: ambigStat.mtimeMs,
+      requireExactStat: true,
+    });
+    assert.equal(ambigRes.ok, false, JSON.stringify(ambigRes));
+    assert.equal(ambigRes.ambiguous, true, JSON.stringify(ambigRes));
+    assert.ok(Array.isArray(ambigRes.candidates) && ambigRes.candidates.length >= 2, JSON.stringify(ambigRes));
+
+    // Same-size but stale mtime (>5000ms) must also be rejected under requireExactStat
+    const mtimeMismatch = srv.bridge.resolveDroppedTarget({
+      workspaceRoots: [exactDir],
+      fileName: 'codex_exact_stat_target.docx',
+      fileSize: exactStat.size,
+      lastModified: exactStat.mtimeMs - 30000,
+      requireExactStat: true,
+    });
+    assert.equal(mtimeMismatch.ok, false, JSON.stringify(mtimeMismatch));
+    assert.equal(mtimeMismatch.statMismatch, true, JSON.stringify(mtimeMismatch));
+
+    // 0-byte file under requireExactStat must NOT fail open onto a non-empty file of the same name
+    const zeroDir = join(root, 'codex_stat_zero');
+    mkdirSync(zeroDir, { recursive: true });
+    writeFileSync(join(zeroDir, 'codex_zero_guard.md'), 'non-empty content', 'utf8');
+    const zeroMismatch = srv.bridge.resolveDroppedTarget({
+      workspaceRoots: [zeroDir],
+      fileName: 'codex_zero_guard.md',
+      fileSize: 0,
+      lastModified: Date.now(),
+      requireExactStat: true,
+    });
+    assert.equal(zeroMismatch.ok, false, JSON.stringify(zeroMismatch));
+    assert.equal(zeroMismatch.statMismatch, true, JSON.stringify(zeroMismatch));
+    const emptyMd = join(zeroDir, 'codex_true_empty.md');
+    writeFileSync(emptyMd, '', 'utf8');
+    const emptyStat = statSync(emptyMd);
+    const zeroExact = srv.bridge.resolveDroppedTarget({
+      workspaceRoots: [zeroDir],
+      fileName: 'codex_true_empty.md',
+      fileSize: 0,
+      lastModified: emptyStat.mtimeMs,
+      requireExactStat: true,
+    });
+    assert.equal(zeroExact.ok, true, JSON.stringify(zeroExact));
+    assert.equal(zeroExact.statVerified, true, JSON.stringify(zeroExact));
+
+    // 4d. GET /api/files?root=<manualDir>&host=codex-app returns availableRoots immediately including <manualDir>
+    const manualDir = join(root, 'codex_manual_root');
+    mkdirSync(manualDir, { recursive: true });
+    writeFileSync(join(manualDir, 'manual_doc.md'), '# Manual Root\n', 'utf8');
+    const rFiles = await fetch(
+      `${srv.url}/api/files?root=${encodeURIComponent(manualDir)}&host=codex-app`,
+      { headers: { 'X-Sidecar-Token': srv.token } },
+    );
+    assert.equal(rFiles.status, 200);
+    const filesJson = await rFiles.json();
+    assert.equal(filesJson.ok, true, JSON.stringify(filesJson));
+    assert.ok(Array.isArray(filesJson.availableRoots), `availableRoots missing: ${JSON.stringify(filesJson)}`);
+    assert.ok(
+      filesJson.availableRoots.some((r) => resolve(r).toLowerCase() === resolve(manualDir).toLowerCase()),
+      `availableRoots must include manualDir (${manualDir}): ${JSON.stringify(filesJson.availableRoots)}`,
+    );
+
+    // 4e. core/public/onboarding.js in-memory Node VM check (Codex vs non-Codex Slide 1 & explicit isCodexHost flag)
+    const onbSrc = readFileSync(join(REPO, 'core', 'public', 'onboarding.js'), 'utf8');
+    const renderOnboardingSlide1 = (initOpts, hostGlobal = '') => {
+      const mkNode = (tag, textVal = null) => {
+        const attrs = new Map();
+        const cls = new Set();
+        const childNodes = [];
+        let txt = textVal;
+        const n = {
+          tagName: tag ? String(tag).toUpperCase() : '',
+          id: '', disabled: false, parentNode: null, childNodes,
+          get firstChild() { return childNodes[0] || null; },
+          get children() { return childNodes.filter((c) => c.tagName); },
+          get className() { return [...cls].join(' '); },
+          set className(v) { cls.clear(); for (const t of String(v || '').split(/\s+/).filter(Boolean)) cls.add(t); },
+          classList: {
+            add(...a) { for (const c of a) if (c) cls.add(c); },
+            remove(...a) { for (const c of a) cls.delete(c); },
+            contains(c) { return cls.has(c); },
+          },
+          get textContent() { return txt !== null ? txt : childNodes.map((c) => c.textContent).join(''); },
+          set textContent(v) { childNodes.length = 0; txt = String(v ?? ''); },
+          setAttribute(k, v) { const s = String(v); attrs.set(k, s); if (k === 'id') n.id = s; if (k === 'class') n.className = s; },
+          getAttribute(k) { return attrs.has(k) ? attrs.get(k) : null; },
+          appendChild(ch) { if (!ch) return ch; txt = null; ch.parentNode = n; childNodes.push(ch); return ch; },
+          removeChild(ch) { const i = childNodes.indexOf(ch); if (i >= 0) { childNodes.splice(i, 1); ch.parentNode = null; } return ch; },
+          contains(t) { for (let c = t; c; c = c.parentNode) if (c === n) return true; return false; },
+          addEventListener() {}, focus() {},
+        };
+        return n;
+      };
+      const body = mkNode('body');
+      const findById = (node, id) => {
+        if (!node) return null;
+        if (node.id === id) return node;
+        for (const ch of node.childNodes) { const hit = findById(ch, id); if (hit) return hit; }
+        return null;
+      };
+      const store = new Map();
+      const doc = {
+        body, activeElement: null,
+        createElement: (t) => mkNode(t),
+        createElementNS: (_ns, t) => mkNode(t),
+        createTextNode: (s) => mkNode('', String(s)),
+        getElementById: (id) => findById(body, id),
+        addEventListener() {},
+      };
+      const ctx = {
+        URLSearchParams, location: { search: '' },
+        localStorage: { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, String(v)), removeItem: (k) => store.delete(k) },
+        setTimeout: () => 1, clearTimeout() {},
+        __WORD_PREVIEW_HOST__: hostGlobal,
+        document: doc,
+      };
+      ctx.window = ctx; ctx.globalThis = ctx; ctx.parent = ctx;
+      vm.runInNewContext(onbSrc, ctx, { filename: 'onboarding.js' });
+      ctx.PaperPaneOnboarding.init({ autoShow: false, ...initOpts });
+      ctx.PaperPaneOnboarding.open(0);
+      const onbBody = doc.getElementById('onbBody');
+      assert.ok(onbBody, 'onbBody must be mounted after onboarding.open(0)');
+      return onbBody.textContent;
+    };
+    const codexSlide1 = renderOnboardingSlide1({ isCodexHost: true });
+    assert.ok(codexSlide1.includes('已同步 Codex 工作区'), codexSlide1);
+    assert.ok(codexSlide1.includes('已同步的 Codex 工作区目录'), codexSlide1);
+    assert.ok(!codexSlide1.includes('信任目录'), codexSlide1);
+    assert.ok(!codexSlide1.includes('系统文件夹直接拖入'), codexSlide1);
+    const stdSlide1 = renderOnboardingSlide1({ isCodexHost: false });
+    assert.ok(stdSlide1.includes('系统文件夹直接拖入'), stdSlide1);
+    assert.ok(!stdSlide1.includes('已同步 Codex 工作区'), stdSlide1);
+    const overrideSlide1 = renderOnboardingSlide1({ isCodexHost: false }, 'codex-app');
+    assert.ok(overrideSlide1.includes('系统文件夹直接拖入'), `Explicit isCodexHost:false must override __WORD_PREVIEW_HOST__: ${overrideSlide1}`);
+    assert.ok(!overrideSlide1.includes('已同步 Codex 工作区'), overrideSlide1);
+
+    // 4f. Keyboard accessibility: btnNativeFilePick must be a <button>, not a <label>
+    const indexHtml = readFileSync(join(REPO, 'core', 'public', 'index.html'), 'utf8');
+    assert.match(indexHtml, /<button\b[^>]*\bid=["']btnNativeFilePick["']/i, 'btnNativeFilePick must be a keyboard-focusable <button>');
+    assert.doesNotMatch(indexHtml, /<label\b[^>]*\bid=["']btnNativeFilePick["']/i, 'btnNativeFilePick must not be a <label>');
+
     // 5. Stage local Codex plugin marketplace cleanly without invoking external CLI
     const syncBin = join(REPO, 'adapters', 'codex-plugin', 'sync-to-codex.mjs');
     const st = spawnSync(process.execPath, [syncBin, '--apply', '--no-cli', '--marketplace-dir', stageDir], { encoding: 'utf8' });
     assert.equal(st.status, 0, st.stderr || st.stdout);
     const mktJson = JSON.parse(readFileSync(join(stageDir, '.agents', 'plugins', 'marketplace.json'), 'utf8'));
     assert.equal(mktJson.plugins[0].name, 'paper-pane');
+    const stagedPlugin = JSON.parse(readFileSync(join(stageDir, 'plugins', 'paper-pane', '.codex-plugin', 'plugin.json'), 'utf8'));
+    assert.equal(stagedPlugin.version, '2.4.2');
     const stagedMcp = JSON.parse(readFileSync(join(stageDir, 'plugins', 'paper-pane', '.mcp.json'), 'utf8'));
     assert.equal(stagedMcp.mcpServers['paper-pane'].env.MD_WORD_PREVIEW_MCP_APPS, '1');
     assert.ok(existsSync(join(stageDir, 'plugins', 'paper-pane', 'mcp', 'codex-app-shell.mjs')));

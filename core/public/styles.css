@@ -434,6 +434,50 @@ html, body {
 .recent-item:hover { background: var(--wp-surface-subtle); border-color: var(--wp-border); }
 .recent-item .rname { font-size: 12.5px; font-weight: 600; color: var(--wp-text); display: flex; align-items: center; gap: 6px; }
 .recent-item .rpath { font-size: 11px; color: var(--wp-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.file-quick-roots { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.quick-root-chip {
+  height: 25px; max-width: 180px; padding: 0 10px; border-radius: 99px;
+  border: 1px solid var(--wp-border-strong); background: var(--wp-bg);
+  color: var(--wp-text-secondary); font-size: 11.5px; font-weight: 600;
+  cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  transition: background .12s, color .12s, border-color .12s;
+}
+.quick-root-chip:hover { background: var(--wp-surface-hover); color: var(--wp-text); border-color: var(--wp-accent-border); }
+.quick-root-chip:focus-visible,
+.filter-chip:focus-visible { outline: 2px solid var(--wp-accent); outline-offset: 1px; }
+.quick-root-chip.is-active { background: var(--wp-accent-solid); border-color: var(--wp-accent-solid); color: #fff; }
+.quick-root-chip.is-active:hover { background: var(--wp-accent-solid-hover); border-color: var(--wp-accent-solid-hover); color: #fff; }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .quick-root-chip {
+    background: var(--wp-surface-subtle); border-color: var(--wp-border-strong); color: var(--wp-text-secondary);
+  }
+  :root:not([data-theme="light"]) .quick-root-chip:hover {
+    background: var(--wp-surface-hover); color: var(--wp-text); border-color: var(--wp-accent-border);
+  }
+  :root:not([data-theme="light"]) .quick-root-chip.is-active {
+    background: var(--wp-accent-solid); border-color: var(--wp-accent-solid); color: #fff;
+  }
+}
+:root[data-theme="dark"] .quick-root-chip,
+body.vscode-dark .quick-root-chip,
+body.vscode-high-contrast .quick-root-chip {
+  background: var(--wp-surface-subtle); border-color: var(--wp-border-strong); color: var(--wp-text-secondary);
+}
+:root[data-theme="dark"] .quick-root-chip:hover,
+body.vscode-dark .quick-root-chip:hover,
+body.vscode-high-contrast .quick-root-chip:hover {
+  background: var(--wp-surface-hover); color: var(--wp-text); border-color: var(--wp-accent-border);
+}
+:root[data-theme="dark"] .quick-root-chip.is-active,
+body.vscode-dark .quick-root-chip.is-active,
+body.vscode-high-contrast .quick-root-chip.is-active {
+  background: var(--wp-accent-solid); border-color: var(--wp-accent-solid); color: #fff;
+}
+body.vscode-high-contrast .quick-root-chip,
+body.vscode-high-contrast .filter-chip { border-color: var(--wp-text-secondary); }
+body.vscode-high-contrast .quick-root-chip.is-active,
+body.vscode-high-contrast .filter-chip.active { border-color: #ffffff; }
+#btnNativeFilePick { white-space: nowrap; flex-shrink: 0; }
 .file-filter-bar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .filter-chip {
   height: 25px; padding: 0 10px; border-radius: 99px; border: 1px solid var(--wp-border-strong);

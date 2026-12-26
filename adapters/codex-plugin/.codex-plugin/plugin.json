@@ -1,6 +1,6 @@
 {
   "name": "paper-pane",
-  "version": "2.4.1",
+  "version": "2.4.2",
   "description": "PaperPane native Codex MCP App plugin for live format-locked Word (.docx), Markdown (.md), and LaTeX (.tex) thesis editing, 1-to-1 subagent dispatch, and non-destructive inline Diff review.",
   "author": {
     "name": "flycloudW",

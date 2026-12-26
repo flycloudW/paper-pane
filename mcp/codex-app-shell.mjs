@@ -10,9 +10,9 @@ export const MCP_APP_MIME = 'text/html;profile=mcp-app';
 export const MCP_UI_EXTENSION_ID = 'io.modelcontextprotocol/ui';
 
 export const UI_SURFACES = Object.freeze({
-  file: 'ui://paper-pane/file-v2',
-  thread: 'ui://paper-pane/thread-v2',
-  global: 'ui://paper-pane/global-v2',
+  file: 'ui://paper-pane/file-v3',
+  thread: 'ui://paper-pane/thread-v3',
+  global: 'ui://paper-pane/global-v3',
 });
 
 export const PAPER_FILE_EXTENSIONS = Object.freeze(['.docx', '.md', '.tex']);
@@ -94,7 +94,11 @@ export function listUiResources() {
 export function resolveSurfaceByUri(uri) {
   const s = String(uri || '').trim();
   for (const [surface, target] of Object.entries(UI_SURFACES)) {
-    if (s === target || s === `ui://paper-pane/${surface}-v1`) return surface;
+    if (
+      s === target ||
+      s === `ui://paper-pane/${surface}-v2` ||
+      s === `ui://paper-pane/${surface}-v1`
+    ) return surface;
   }
   return '';
 }
@@ -583,7 +587,7 @@ function codexAppNativePreloadMain(SURFACE) {
     try {
       const initRes = await requestHost('ui/initialize', {
         protocolVersion: '2026-01-26',
-        appInfo: { name: 'paper-pane', version: '2.4.0' },
+        appInfo: { name: 'paper-pane', version: '2.4.2' },
         appCapabilities: { availableDisplayModes: ['fullscreen', 'inline'] },
       });
       hostCaps = (initRes && initRes.hostCapabilities) || {};
