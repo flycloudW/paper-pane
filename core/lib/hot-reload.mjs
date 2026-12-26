@@ -72,6 +72,7 @@ export function checkJsSyntax(files = [], requiredFiles = null) {
     const res = spawnSync(process.execPath, ['--check', f], {
       windowsHide: true,
       timeout: 4000,
+      env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
     });
     if (res.error || res.status !== 0) return false;
   }

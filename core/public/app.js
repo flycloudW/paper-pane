@@ -841,14 +841,18 @@
     const scrollTop = state.mode === 'paper'
       ? rawPaperTop
       : (rawPaperTop || (isSameFilePath(readingScrollState.filePath, target) && Number.isFinite(readingScrollState.paperTop) ? Math.max(0, readingScrollState.paperTop) : 0));
-    try {
-      sessionStorage.setItem(scrollPersistKey(target), JSON.stringify({
-        filePath: target,
-        anchorSnap,
-        scrollTop,
-        savedAt: Date.now(),
-      }));
-    } catch {}
+    const ed = $('mdEditor');
+    const editTop = ed && Number.isFinite(ed.scrollTop) ? Math.max(0, ed.scrollTop) : 0;
+    const payload = JSON.stringify({
+      filePath: target,
+      mode: state.mode,
+      anchorSnap,
+      scrollTop,
+      editTop,
+      savedAt: Date.now(),
+    });
+    try { sessionStorage.setItem(scrollPersistKey(target), payload); } catch {}
+    try { localStorage.setItem(scrollPersistKey(target), payload); } catch {}
   }
 
   function loadPersistedScroll(path) {
@@ -856,7 +860,9 @@
     if (!target) return null;
     try {
       const key = scrollPersistKey(target);
-      const raw = sessionStorage.getItem(key);
+      let raw = '';
+      try { raw = sessionStorage.getItem(key) || ''; } catch {}
+      if (!raw) { try { raw = localStorage.getItem(key) || ''; } catch {} }
       if (!raw) return null;
       const parsed = JSON.parse(raw);
       if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
@@ -864,18 +870,23 @@
       if (typeof parsed.savedAt !== 'number' || !Number.isFinite(parsed.savedAt)) return null;
       if (Date.now() - parsed.savedAt > SCROLL_PERSIST_MAX_AGE_MS) {
         try { sessionStorage.removeItem(key); } catch {}
+        try { localStorage.removeItem(key); } catch {}
         return null;
       }
       const scrollTop = (typeof parsed.scrollTop === 'number' && Number.isFinite(parsed.scrollTop) && parsed.scrollTop >= 0)
         ? parsed.scrollTop
         : 0;
+      const editTop = (typeof parsed.editTop === 'number' && Number.isFinite(parsed.editTop) && parsed.editTop >= 0)
+        ? parsed.editTop
+        : 0;
+      const mode = parsed.mode === 'edit' || parsed.mode === 'paper' ? parsed.mode : '';
       let anchorSnap = null;
       if (parsed.anchorSnap && typeof parsed.anchorSnap === 'object' && !Array.isArray(parsed.anchorSnap)) {
         if (!parsed.anchorSnap.filePath || isSameFilePath(parsed.anchorSnap.filePath, target)) {
           anchorSnap = parsed.anchorSnap;
         }
       }
-      return { filePath: parsed.filePath || target, anchorSnap, scrollTop, savedAt: parsed.savedAt };
+      return { filePath: parsed.filePath || target, mode, anchorSnap, scrollTop, editTop, savedAt: parsed.savedAt };
     } catch {
       return null;
     }
@@ -887,6 +898,7 @@
     const target = String(path || '').trim();
     if (!target) return;
     try { sessionStorage.removeItem(scrollPersistKey(target)); } catch {}
+    try { localStorage.removeItem(scrollPersistKey(target)); } catch {}
   }
 
   function schedulePersistedScrollSave(delay = 250) {
@@ -901,16 +913,27 @@
   }
 
   function restorePersistedScrollForFile(filePath) {
-    if (!filePath || state.mode !== 'paper') return false;
+    if (!filePath) return false;
     const saved = loadPersistedScroll(filePath);
     if (!saved) return false;
+    if (saved.mode === 'edit' && state.docKind !== 'docx') {
+      if (state.mode !== 'edit') setMode('edit');
+      const ed = $('mdEditor');
+      if (ed && Number.isFinite(saved.editTop) && saved.editTop > 0) ed.scrollTop = saved.editTop;
+      readingScrollState.filePath = filePath;
+      readingScrollState.editTop = saved.editTop || 0;
+      readingScrollState.paperTop = saved.scrollTop || 0;
+      readingScrollState.lastSource = 'edit';
+      return true;
+    }
+    if (state.mode !== 'paper') return false;
     let restored = false;
     const snap = saved.anchorSnap && (!saved.anchorSnap.filePath || isSameFilePath(saved.anchorSnap.filePath, filePath))
       ? (saved.anchorSnap.filePath === filePath ? saved.anchorSnap : { ...saved.anchorSnap, filePath })
       : null;
     if (snap && paperEditor && typeof paperEditor.restoreViewportAnchor === 'function') {
       try {
-        restored = Boolean(paperEditor.restoreViewportAnchor(snap, { keepLockMs: 1200 }));
+        restored = Boolean(paperEditor.restoreViewportAnchor(snap, { keepLockMs: 4000 }));
       } catch {}
     }
     const sc = $('paperCanvas');
@@ -1253,8 +1276,14 @@
       if (!recovered) toast(`已打开 ${baseName(data.path)}`);
     } else {
       setMode('paper');
-      if (restoreSavedScroll && state.mode === 'paper') {
+      if (restoreSavedScroll) {
         restorePersistedScrollForFile(data.path);
+        requestAnimationFrame(() => {
+          if (mySeq === fileSessionSeq && isSameFilePath(data.path, state.filePath) && state.mode === 'paper') {
+            const sc = $('paperCanvas');
+            if (sc && sc.scrollTop <= 8) restorePersistedScrollForFile(data.path);
+          }
+        });
       }
       if (!recovered) toast(`已打开 ${baseName(data.path)}（已开启自动保存，双击段落原地编辑，单击可选中文字）`);
     }
@@ -1552,34 +1581,41 @@
     let releasedBusy = false;
     let updatedCurrent = false;
     let preRes = null;
+    let deferReloadAfterError = false;
+    const postDocxPatch = async (body) => {
+      for (let attempt = 0; attempt < 4; attempt++) {
+        try {
+          return await api('/api/docx/patch', { method: 'POST', body });
+        } catch (err) {
+          const canRetry = (!err || !err.status || err.status === 502 || err.status === 503 || err.status === 504)
+            && isTransientRestartError(err);
+          if (!canRetry || attempt >= 3) throw err;
+          await new Promise((r) => setTimeout(r, 750));
+        }
+      }
+    };
     try {
       let curHash = state.contentHash;
       if (req.op === 'insert_after' && req.updateCurrent) {
-        preRes = await api('/api/docx/patch', {
-          method: 'POST',
-          body: {
-            path: targetPath, baseHash: curHash, op: 'update', bodyIndex: req.bodyIndex,
-            text: req.updateCurrent.text, role: req.updateCurrent.role,
-            presetId: state.presetId, enforceSpec: state.docxLockSpec,
-            forceUnlock: Boolean(req.updateCurrent.force || req.force),
-            ...(req.updateCurrent.extraOmmls ? { extraOmmls: req.updateCurrent.extraOmmls } : {}),
-          },
+        preRes = await postDocxPatch({
+          path: targetPath, baseHash: curHash, op: 'update', bodyIndex: req.bodyIndex,
+          text: req.updateCurrent.text, role: req.updateCurrent.role,
+          presetId: state.presetId, enforceSpec: state.docxLockSpec,
+          forceUnlock: Boolean(req.updateCurrent.force || req.force),
+          ...(req.updateCurrent.extraOmmls ? { extraOmmls: req.updateCurrent.extraOmmls } : {}),
         });
         curHash = preRes.contentHash || curHash;
         updatedCurrent = true;
       }
-      const res = await api('/api/docx/patch', {
-        method: 'POST',
-        body: {
-          path: targetPath, baseHash: curHash, op: req.op || 'update', bodyIndex: req.bodyIndex,
-          text: req.text, rows: req.rows, role: req.role || '',
-          presetId: state.presetId, enforceSpec: state.docxLockSpec,
-          forceUnlock: Boolean(req.force),
-          ...(req.op === 'merge_paragraphs' ? { mergeBodyIndex: req.mergeBodyIndex, editedSide: req.editedSide || '', ...(req.dragMerge ? { dragMerge: true, placement: req.placement || 'append' } : {}) } : {}),
-          ...(req.op === 'move_block' ? { targetBodyIndex: req.targetBodyIndex, position: req.position } : {}),
-          ...(req.extraOmmls ? { extraOmmls: req.extraOmmls } : {}),
-          ...(req.ommlXml ? { ommlXml: req.ommlXml } : {}),
-        },
+      const res = await postDocxPatch({
+        path: targetPath, baseHash: curHash, op: req.op || 'update', bodyIndex: req.bodyIndex,
+        text: req.text, rows: req.rows, role: req.role || '',
+        presetId: state.presetId, enforceSpec: state.docxLockSpec,
+        forceUnlock: Boolean(req.force),
+        ...(req.op === 'merge_paragraphs' ? { mergeBodyIndex: req.mergeBodyIndex, editedSide: req.editedSide || '', ...(req.dragMerge ? { dragMerge: true, placement: req.placement || 'append' } : {}) } : {}),
+        ...(req.op === 'move_block' ? { targetBodyIndex: req.targetBodyIndex, position: req.position } : {}),
+        ...(req.extraOmmls ? { extraOmmls: req.extraOmmls } : {}),
+        ...(req.ommlXml ? { ommlXml: req.ommlXml } : {}),
       });
       if (mySeq !== fileSessionSeq || !isSameFilePath(targetPath, state.filePath)) return;
       state.mtimeMs = res.mtimeMs;
@@ -1735,6 +1771,7 @@
           updateMeta();
         }
         if (isTransientRestartError(err)) {
+          deferReloadAfterError = true;
           toast('插件后台正在热更新，稍候自动恢复后请重试本次修改…');
         } else {
           toast(`保存 Word 失败: ${err.message}`, true);
@@ -1743,7 +1780,7 @@
     } finally {
       if (!releasedBusy) {
         docxPatchBusy = Math.max(0, docxPatchBusy - 1);
-        if (docxPatchBusy === 0 && pendingPluginReload) scheduleFlushPendingPluginReload(0);
+        if (docxPatchBusy === 0 && pendingPluginReload && !deferReloadAfterError) scheduleFlushPendingPluginReload(0);
       }
     }
   }
@@ -2775,7 +2812,7 @@
       stopRestartProbe();
       clearTimeout(pendingReloadFlushTimer);
       pendingReloadFlushTimer = null;
-      savePersistedScroll();
+      if (!reloadScheduled) savePersistedScroll();
       emergencyFlush();
     });
     window.addEventListener('beforeunload', () => {
@@ -2786,7 +2823,7 @@
         try { activeEventSource.close(); } catch {}
         activeEventSource = null;
       }
-      savePersistedScroll();
+      if (!reloadScheduled) savePersistedScroll();
       emergencyFlush();
     });
 

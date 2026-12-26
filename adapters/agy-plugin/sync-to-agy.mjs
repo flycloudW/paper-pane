@@ -203,15 +203,18 @@ if (prevInst && prevUrl && !NO_WAIT) {
 
   const deadline = Date.now() + 8000;
   let lastHealth = null;
+  let lastUrl = prevUrl;
   let resolved = false;
   while (Date.now() < deadline) {
-    const h = await probeHealthOnce(prevUrl);
+    const live = await findActiveInstance(runtimePath, 1000, (i) => i && i.mode === 'agy').catch(() => null);
+    const h = (live && live.health) || await probeHealthOnce(prevUrl);
+    if (live && live.baseUrl) lastUrl = live.baseUrl;
     if (h) {
       lastHealth = h;
       const curBootId = String(h.bootId || '');
       const curAssetVersion = String(h.assetVersion || '');
       if (curBootId && prevBootId && curBootId !== prevBootId) {
-        console.log(`[sync-to-agy] Live sidecar hot-restarted automatically (bootId ${prevBootId} -> ${curBootId}) — ready immediately, no plugin toggle needed!`);
+        console.log(`[sync-to-agy] Live sidecar hot-restarted automatically (bootId ${prevBootId} -> ${curBootId}, ${lastUrl}) — ready immediately, no plugin toggle needed!`);
         resolved = true;
         break;
       }
@@ -230,7 +233,7 @@ if (prevInst && prevUrl && !NO_WAIT) {
     } else if (curAssetVersion && prevAssetVersion && curAssetVersion !== prevAssetVersion) {
       console.log(`[sync-to-agy] Live UI/engine assets updated (assetVersion ${prevAssetVersion} -> ${curAssetVersion}) — open sidecar auto-refreshing immediately! (Note: backend bootId stayed ${prevBootId} after 8s; toggle plugin once if backend changes are not yet active.)`);
     } else {
-      console.log(`[sync-to-agy] Live sidecar at ${prevUrl} did not report a new bootId/assetVersion within 8s (bootId=${prevBootId || 'unknown'}). It may still be restarting, have self-restart disabled, or need a manual plugin reload.`);
+      console.log(`[sync-to-agy] Live sidecar at ${lastUrl} did not report a new bootId/assetVersion within 8s (bootId=${prevBootId || 'unknown'}). It may still be restarting, have self-restart disabled, or need a manual plugin reload.`);
     }
   }
 }

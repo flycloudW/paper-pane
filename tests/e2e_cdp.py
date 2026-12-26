@@ -1991,19 +1991,32 @@ def verify_a4_visual_pagination(cdp, work_dir):
 
 def verify_seamless_hot_reload(cdp, work_dir):
     doc = work_dir / "hot_reload_edit.md"
-    doc.write_text("原始段落用于热更新防打断测试。\n", encoding="utf-8")
+    parts = ["# 热更新位置与编辑防打断长文测试\n"]
+    for i in range(1, 26):
+        parts.append(f"## 1.{i} 小节 {i}\n\n第 {i} 段正文用于验证后台热更新前后展开位置保持一致且不打断当前段落编辑。" * 2 + "\n")
+    doc.write_text("\n".join(parts), encoding="utf-8")
     cdp.eval(f"""(() => {{
       const bar = document.getElementById('pathInputBar');
       if (bar.classList.contains('hidden')) document.getElementById('btnTogglePathEdit').click();
       document.getElementById('filePathInput').value = {json.dumps(str(doc))};
       document.getElementById('btnOpenPath').click();
     }})()""")
-    wait_for(cdp, "document.getElementById('fileNameLabel').textContent === 'hot_reload_edit.md' && Boolean(window.__paperPaneHotReload)")
-    cdp.eval("document.querySelector('.paper-block.paper-type-paragraph').dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))")
+    wait_for(cdp, "document.getElementById('fileNameLabel').textContent === 'hot_reload_edit.md' && document.querySelectorAll('.paper-block.paper-type-paragraph').length >= 25 && Boolean(window.__paperPaneHotReload)")
+    pre_pos = cdp.eval("""(() => {
+      const sc = document.getElementById('paperCanvas');
+      const blks = Array.from(document.querySelectorAll('.paper-block.paper-type-paragraph'));
+      const target = blks[13];
+      sc.scrollTop = Math.max(0, Math.round(target.offsetTop - 120));
+      const sr = sc.getBoundingClientRect();
+      const tr = target.getBoundingClientRect();
+      target.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+      return { scrollTop: Math.round(sc.scrollTop), relTop: Math.round(tr.top - sr.top) };
+    })()""")
+    assert pre_pos["scrollTop"] > 400, pre_pos
     wait_for(cdp, "Boolean(document.querySelector('.be-wysiwyg-surface[contenteditable=\"true\"]'))")
     cdp.eval("""(() => {
       const s = document.querySelector('.be-wysiwyg-surface');
-      s.textContent = '原始段落用于热更新防打断测试。（正在输入未保存内容）';
+      s.textContent = s.textContent + '（正在输入未保存内容）';
       s.dispatchEvent(new Event('input', { bubbles: true }));
       window.__beforeHotReloadToken = 'old_doc_instance';
       sessionStorage.setItem('__mdwp_tok__', 'tok_reload_survive');
@@ -2024,13 +2037,23 @@ def verify_seamless_hot_reload(cdp, work_dir):
     reloaded_ok = False
     while time.time() - t_rl < 12.0:
         try:
-            if cdp.eval("window.__beforeHotReloadToken === undefined && window.__WORD_PREVIEW_TOKEN__ === 'tok_reload_survive' && document.getElementById('fileNameLabel')?.textContent === 'hot_reload_edit.md' && (document.querySelector('.paper-block.paper-type-paragraph .paper-p')?.textContent || '').includes('正在输入未保存内容')"):
+            if cdp.eval("window.__beforeHotReloadToken === undefined && window.__WORD_PREVIEW_TOKEN__ === 'tok_reload_survive' && document.getElementById('fileNameLabel')?.textContent === 'hot_reload_edit.md' && document.querySelectorAll('.paper-block.paper-type-paragraph').length >= 25 && (document.querySelectorAll('.paper-block.paper-type-paragraph')[13]?.querySelector('.paper-p')?.textContent || '').includes('正在输入未保存内容')"):
                 reloaded_ok = True
                 break
         except RuntimeError:
             pass
         time.sleep(0.18)
     assert reloaded_ok, f"Seamless hot-reload did not complete after save! errors={cdp.errors}"
+    time.sleep(0.35)
+    post_pos = cdp.eval("""(() => {
+      const sc = document.getElementById('paperCanvas');
+      const blks = Array.from(document.querySelectorAll('.paper-block.paper-type-paragraph'));
+      const target = blks[13];
+      const sr = sc.getBoundingClientRect();
+      const tr = target.getBoundingClientRect();
+      return { scrollTop: Math.round(sc.scrollTop), relTop: Math.round(tr.top - sr.top) };
+    })()""")
+    assert post_pos["scrollTop"] > 400 and abs(post_pos["relTop"] - pre_pos["relTop"]) <= 24, f"Scroll position drifted after hot-reload: pre={pre_pos} post={post_pos}"
     cdp.eval("sessionStorage.removeItem('__mdwp_tok__')")
     assert "正在输入未保存内容" in doc.read_text(encoding="utf-8")
     print("SEAMLESS_HOT_RELOAD_E2E_PASSED")
