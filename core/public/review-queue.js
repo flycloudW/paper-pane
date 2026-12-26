@@ -342,6 +342,246 @@
     return escHtmlLocal(mml);
   }
 
+  function canUseProposalWysiwyg(rawText, { isDocx = false, isDocxMathBlock = false, isDrawer = false, targetBlock = null } = {}) {
+    if (isDrawer || isDocxMathBlock) return false;
+    if (typeof window === 'undefined' || !window.PaperPaneWysiwyg || typeof window.PaperPaneWysiwyg.createWysiwygController !== 'function') {
+      return false;
+    }
+    const blkType = (targetBlock && targetBlock.type) || 'paragraph';
+    if (!['paragraph', 'heading', 'caption'].includes(blkType)) return false;
+    const raw = String(rawText || '').replace(/\r\n/g, '\n');
+    if (!isDocx) {
+      if (/^\s*(?:```|~~~|\|.*\|.*$|\$\$|\\\[|\\begin\{)/m.test(raw)) return false;
+      if (blkType === 'paragraph' && /^\s*(?:#{1,6}\s|[-*+]\s|\d+\.\s|>\s)/m.test(raw)) return false;
+    }
+    return true;
+  }
+
+  function createProposalTweakPanel({ prop, opts, isDocx, isDocxMathBlock, docxInlineMaths, renderPreviewFn, renderDiffSeg, getBusy, setBusy, onClose }) {
+    const tweakBox = document.createElement('div');
+    tweakBox.className = 'prop-tweak-box';
+    const ta = document.createElement('textarea');
+    ta.className = 'prop-tweak-ta';
+    ta.spellcheck = false;
+    ta.value = prop.proposedText || '';
+    ta.placeholder = '在此直接微调拟落盘文本（Ctrl+Enter 采纳，Esc 取消）…';
+
+    const pvWrap = document.createElement('div');
+    pvWrap.className = 'prop-tweak-preview hidden';
+    const pvLbl = document.createElement('div');
+    pvLbl.className = 'prop-tweak-preview-label';
+    pvLbl.textContent = '微调实时预览 · Ctrl+Enter 直接采纳';
+    const pvBody = document.createElement('div');
+    pvBody.className = 'prop-tweak-preview-body';
+    pvWrap.append(pvLbl, pvBody);
+
+    const warnEl = document.createElement('div');
+    warnEl.className = 'prop-tweak-warn hidden';
+    warnEl.setAttribute('role', 'alert');
+
+    const head = document.createElement('div');
+    head.className = 'prop-tweak-head';
+    const headLeft = document.createElement('div');
+    headLeft.className = 'prop-tweak-head-left';
+    const lbl = document.createElement('span');
+    lbl.className = 'prop-tweak-label';
+    lbl.textContent = '✎ 直接微调提案';
+    const hint = document.createElement('span');
+    hint.className = 'prop-tweak-hint';
+    headLeft.append(lbl, hint);
+    const tools = document.createElement('div');
+    tools.className = 'prop-tweak-tools';
+    head.append(headLeft, tools);
+
+    const row = document.createElement('div');
+    row.className = 'prop-acts';
+    const btnSaveTweak = document.createElement('button');
+    btnSaveTweak.type = 'button';
+    btnSaveTweak.className = 'prop-btn prop-btn-accept';
+    btnSaveTweak.textContent = '✓ 采纳微调版';
+    const btnCancelTweak = document.createElement('button');
+    btnCancelTweak.type = 'button';
+    btnCancelTweak.className = 'prop-btn';
+    btnCancelTweak.textContent = '取消';
+    btnCancelTweak.onclick = () => { if (!getBusy()) onClose(); };
+    row.append(btnSaveTweak, btnCancelTweak);
+
+    let wysCtrl = null;
+    let wysModeActive = false;
+    let syncingFromWys = false;
+    let fmtGroup = null;
+    let modeBtn = null;
+
+    const syncTweakUi = ({ skipWysSync = false } = {}) => {
+      if (!ta.classList.contains('hidden')) {
+        ta.style.height = 'auto';
+        ta.style.height = `${Math.max(54, Math.min(240, ta.scrollHeight + 4))}px`;
+      }
+      const val = ta.value;
+      btnSaveTweak.disabled = getBusy() || !val.trim();
+      if (renderPreviewFn || renderDiffSeg) {
+        pvBody.innerHTML = renderPreviewFn ? renderPreviewFn(val) : renderDiffSeg(val);
+        pvWrap.classList.toggle('hidden', wysModeActive);
+      } else {
+        pvWrap.classList.add('hidden');
+      }
+      if (!skipWysSync && wysCtrl && wysModeActive) {
+        if (!wysCtrl.syncFromRaw(val)) setWysMode(false, { keepFocus: false });
+      }
+    };
+
+    const setWysMode = (on, { clickPoint = null, keepFocus = true } = {}) => {
+      warnEl.classList.add('hidden');
+      warnEl.textContent = '';
+      if (on && wysCtrl) {
+        if (!wysCtrl.syncFromRaw(ta.value)) {
+          warnEl.textContent = '当前内容含块级公式或特殊语法，已保留源码模式编辑';
+          warnEl.classList.remove('hidden');
+          on = false;
+        }
+      }
+      wysModeActive = Boolean(on && wysCtrl);
+      tweakBox.classList.toggle('is-wysiwyg-tweak', wysModeActive);
+      if (wysCtrl) {
+        if (!wysModeActive) wysCtrl.closePop({ revert: true });
+        wysCtrl.el.classList.toggle('hidden', !wysModeActive);
+      }
+      if (fmtGroup) fmtGroup.classList.toggle('hidden', !wysModeActive);
+      if (modeBtn) {
+        modeBtn.textContent = wysModeActive ? '源码' : '可视化';
+        modeBtn.title = wysModeActive ? '切换到纯文本源码编辑' : '切换回所见即所得正文编辑';
+      }
+      hint.textContent = wysModeActive ? '点击公式可改 · Ctrl+Enter 采纳' : 'Ctrl+Enter 采纳 · Esc 取消';
+      ta.classList.toggle('hidden', wysModeActive);
+      syncTweakUi({ skipWysSync: true });
+      if (keepFocus) {
+        if (wysModeActive && wysCtrl) wysCtrl.focus(clickPoint);
+        else ta.focus();
+      }
+    };
+
+    if (canUseProposalWysiwyg(prop.proposedText || '', { isDocx, isDocxMathBlock, isDrawer: opts.isDrawer, targetBlock: opts.targetBlock })) {
+      const tb = opts.targetBlock || {};
+      const tweakBlock = {
+        type: tb.type || 'paragraph',
+        level: tb.level || 0,
+        role: tb.role || '',
+        bodyIndex: tb.bodyIndex ?? -1,
+        inlineMaths: docxInlineMaths || null,
+        raw: prop.proposedText || '',
+      };
+      wysCtrl = window.PaperPaneWysiwyg.createWysiwygController({
+        block: tweakBlock,
+        isDocx,
+        isTex: Boolean(opts.isTex),
+        allowInlineLatexInDocx: isDocx,
+        commitOnSave: false,
+        docPath: opts.docPath || '',
+        initialRole: tweakBlock.role,
+        renderInlineMathHtml: typeof opts.renderInlineMathHtml === 'function'
+          ? opts.renderInlineMathHtml
+          : (tex) => (renderDiffSeg ? renderDiffSeg(`$${tex}$`) : escHtmlLocal(tex)),
+        sanitizeDocxMathHtml: typeof opts.sanitizeDocxMathHtml === 'function' ? opts.sanitizeDocxMathHtml : sanitizeDocxMathLocal,
+        inlineMaths: docxInlineMaths || null,
+        bodyIndex: tweakBlock.bodyIndex,
+        onSyncToTextarea: (nextRaw) => {
+          syncingFromWys = true;
+          try { ta.value = nextRaw; syncTweakUi({ skipWysSync: true }); }
+          finally { syncingFromWys = false; }
+        },
+        onCommit: () => { if (!getBusy() && !btnSaveTweak.disabled) btnSaveTweak.click(); },
+        onCancel: () => { if (!getBusy()) onClose(); },
+      });
+    }
+
+    if (wysCtrl) {
+      fmtGroup = document.createElement('div');
+      fmtGroup.className = 'be-fmt-group';
+      const fmtDefs = [
+        { k: 'bold', html: '<b>B</b>', title: '加粗 (Ctrl+B)' },
+        { k: 'italic', html: '<i>I</i>', title: '斜体 (Ctrl+I)' },
+        { k: 'math', html: '∑', title: '插入行内公式' },
+      ];
+      for (const fd of fmtDefs) {
+        const fb = document.createElement('button');
+        fb.type = 'button';
+        fb.className = 'be-fmt-btn';
+        fb.innerHTML = fd.html;
+        fb.title = fd.title;
+        fb.addEventListener('mousedown', (e) => e.preventDefault());
+        fb.onclick = () => { if (!getBusy() && wysModeActive) wysCtrl.applyFormat(fd.k); };
+        fmtGroup.appendChild(fb);
+      }
+      modeBtn = document.createElement('button');
+      modeBtn.type = 'button';
+      modeBtn.className = 'prop-tweak-mode-btn';
+      modeBtn.onclick = () => { if (!getBusy()) setWysMode(!wysModeActive); };
+      tools.append(fmtGroup, modeBtn);
+    }
+
+    ta.addEventListener('input', () => { if (!syncingFromWys) syncTweakUi(); });
+    ta.addEventListener('keydown', (ev) => {
+      if (ev.isComposing || ev.keyCode === 229) return;
+      if ((ev.ctrlKey || ev.metaKey) && !ev.shiftKey && ev.key === 'Enter') {
+        ev.preventDefault(); ev.stopPropagation();
+        if (!getBusy() && !btnSaveTweak.disabled) btnSaveTweak.click();
+      } else if (ev.key === 'Escape') {
+        ev.preventDefault(); ev.stopPropagation();
+        if (!getBusy()) onClose();
+      }
+    });
+
+    btnSaveTweak.onclick = async () => {
+      if (getBusy()) return;
+      setBusy(true);
+      btnSaveTweak.textContent = '采纳中…';
+      try {
+        if (wysCtrl && wysModeActive && (wysCtrl.isPopOpen() || wysCtrl.isPopCommitting())) {
+          const ok = await wysCtrl.flushPopBeforeCommit();
+          if (!ok) return;
+        }
+        const val = ta.value;
+        if (!val.trim()) return;
+        const normVal = val.replace(/\r\n?/g, '\n');
+        const normProp = String(prop.proposedText || '').replace(/\r\n?/g, '\n');
+        const overrideVal = normVal === normProp ? undefined : val;
+        if (opts.onAccept) await opts.onAccept(prop, overrideVal);
+      } finally {
+        btnSaveTweak.textContent = '✓ 采纳微调版';
+        setBusy(false);
+      }
+    };
+
+    tweakBox.appendChild(head);
+    if (wysCtrl) tweakBox.appendChild(wysCtrl.el);
+    tweakBox.append(warnEl, ta, pvWrap, row);
+    setWysMode(Boolean(wysCtrl), { keepFocus: false });
+
+    return {
+      el: tweakBox,
+      ta,
+      setBusyState: (busy) => {
+        const b = Boolean(busy);
+        ta.readOnly = b;
+        btnSaveTweak.disabled = b || !ta.value.trim();
+        btnCancelTweak.disabled = b;
+        if (modeBtn) modeBtn.disabled = b;
+        if (fmtGroup) fmtGroup.querySelectorAll('button').forEach((btn) => { btn.disabled = b; });
+        if (wysCtrl && wysCtrl.surfaceEl) wysCtrl.surfaceEl.contentEditable = b ? 'false' : 'true';
+      },
+      focus: (clickPoint) => {
+        if (wysCtrl && wysModeActive) {
+          if (!wysCtrl.syncFromRaw(ta.value)) setWysMode(false, { keepFocus: true });
+          else wysCtrl.focus(clickPoint);
+        } else {
+          syncTweakUi({ skipWysSync: true });
+          ta.focus();
+        }
+      },
+      closePop: () => { if (wysCtrl) wysCtrl.closePop({ revert: true }); },
+    };
+  }
+
   function buildProposalCardEl(prop, opts = {}) {
     const isDocx = Boolean(opts.isDocx);
     const isDocxMathBlock = Boolean(isDocx && opts.isDocxMathBlock);
@@ -400,6 +640,10 @@
     const headRight = document.createElement('div');
     headRight.className = 'prop-head-right';
     let diffSlot = null;
+    let tweakPanel = null;
+    let openTweakEditor = null;
+    let closeTweakEditor = null;
+    let cardBusy = false;
     let activeViewMode = (renderDiffSeg || isDocxMathBlock) ? 'rendered_diff' : 'raw_diff';
     const viewBtns = [];
 
@@ -496,7 +740,10 @@
         tb.setAttribute('aria-pressed', d.id === activeViewMode ? 'true' : 'false');
         tb.onclick = (e) => {
           e.stopPropagation();
-          if (activeViewMode === d.id) return;
+          if (cardBusy) return;
+          const wasTweaking = Boolean(tweakPanel && !tweakPanel.el.classList.contains('hidden'));
+          if (wasTweaking && typeof closeTweakEditor === 'function') closeTweakEditor({ notify: false });
+          if (!wasTweaking && activeViewMode === d.id) return;
           activeViewMode = d.id;
           syncDiffSlot();
           if (typeof opts.onViewChange === 'function') opts.onViewChange(activeViewMode);
@@ -591,6 +838,16 @@
     } else {
       diffSlot = document.createElement('div');
       diffSlot.className = 'prop-diff-slot';
+      if (prop.status === 'pending_review') {
+        diffSlot.classList.add('is-tweakable');
+        diffSlot.title = '双击可直接在此修改 AI 提案（Ctrl+Enter 采纳，Esc 取消）';
+        diffSlot.addEventListener('dblclick', (e) => {
+          if (typeof openTweakEditor !== 'function') return;
+          e.preventDefault();
+          e.stopPropagation();
+          openTweakEditor({ clickPoint: { x: e.clientX, y: e.clientY } });
+        });
+      }
       syncDiffSlot();
       card.appendChild(diffSlot);
     }
@@ -610,10 +867,6 @@
     const acts = document.createElement('div');
     acts.className = 'prop-acts';
     let rejectBox = null;
-    let tweakBox = null;
-    let cardBusy = false;
-    let tweakTaEl = null;
-    let btnSaveTweakEl = null;
     let btnTweakEl = null;
     let rejectSendAutoEl = null;
     let rejectSendOnlyEl = null;
@@ -628,8 +881,7 @@
       if (btnTweakEl) btnTweakEl.disabled = cardBusy;
       if (btnDisEl) btnDisEl.disabled = cardBusy;
       if (btnRejEl) btnRejEl.disabled = cardBusy;
-      if (btnSaveTweakEl) btnSaveTweakEl.disabled = cardBusy || !tweakTaEl || !tweakTaEl.value.trim();
-      if (tweakTaEl) tweakTaEl.readOnly = cardBusy;
+      if (tweakPanel) tweakPanel.setBusyState(cardBusy);
       if (rejectSendAutoEl) rejectSendAutoEl.disabled = cardBusy;
       if (rejectSendOnlyEl) rejectSendOnlyEl.disabled = cardBusy;
       if (rejectTaEl) rejectTaEl.readOnly = cardBusy;
@@ -651,106 +903,44 @@
       acts.appendChild(btnAcc);
 
       if (prop.targetKind !== 'figure') {
+        closeTweakEditor = ({ notify = true } = {}) => {
+          if (!tweakPanel) return;
+          tweakPanel.closePop();
+          tweakPanel.el.classList.add('hidden');
+          if (diffSlot) diffSlot.classList.remove('hidden');
+          acts.classList.remove('hidden');
+          if (notify && typeof opts.onViewChange === 'function') opts.onViewChange(activeViewMode);
+        };
+        openTweakEditor = ({ clickPoint = null, toggle = false } = {}) => {
+          if (cardBusy) return;
+          if (rejectBox) rejectBox.classList.add('hidden');
+          if (tweakPanel && !tweakPanel.el.classList.contains('hidden')) {
+            if (toggle) closeTweakEditor({ notify: true });
+            return;
+          }
+          if (!tweakPanel) {
+            tweakPanel = createProposalTweakPanel({
+              prop, opts, isDocx, isDocxMathBlock, docxInlineMaths, renderPreviewFn, renderDiffSeg,
+              getBusy: () => cardBusy,
+              setBusy: setCardBusy,
+              onClose: () => closeTweakEditor({ notify: true }),
+            });
+            if (diffSlot && diffSlot.parentNode) diffSlot.parentNode.insertBefore(tweakPanel.el, diffSlot.nextSibling);
+            else card.appendChild(tweakPanel.el);
+          }
+          if (diffSlot) diffSlot.classList.add('hidden');
+          acts.classList.add('hidden');
+          tweakPanel.el.classList.remove('hidden');
+          tweakPanel.focus(clickPoint);
+          if (typeof opts.onViewChange === 'function') opts.onViewChange('tweak');
+        };
         const btnTweak = document.createElement('button');
         btnTweakEl = btnTweak;
         btnTweak.type = 'button';
         btnTweak.className = 'prop-btn prop-btn-tweak';
         btnTweak.textContent = '微调';
-        btnTweak.title = '先手动微调几字再直接采纳落盘（不重新调用 AI）';
-        btnTweak.onclick = () => {
-          if (cardBusy) return;
-          if (rejectBox) rejectBox.classList.add('hidden');
-          if (tweakBox) {
-            const willOpen = tweakBox.classList.contains('hidden');
-            tweakBox.classList.toggle('hidden');
-            if (willOpen && tweakTaEl) tweakTaEl.focus();
-            if (typeof opts.onViewChange === 'function') opts.onViewChange(willOpen ? 'tweak' : activeViewMode);
-            return;
-          }
-          tweakBox = document.createElement('div');
-          tweakBox.className = 'prop-tweak-box';
-          const ta = document.createElement('textarea');
-          tweakTaEl = ta;
-          ta.className = 'prop-tweak-ta';
-          ta.spellcheck = false;
-          ta.value = prop.proposedText || '';
-          ta.placeholder = '在此直接微调拟落盘文本（Ctrl+Enter 采纳，Esc 取消）…';
-          const pvWrap = document.createElement('div');
-          pvWrap.className = 'prop-tweak-preview hidden';
-          const pvLbl = document.createElement('div');
-          pvLbl.className = 'prop-tweak-preview-label';
-          pvLbl.textContent = '微调实时预览 · Ctrl+Enter 直接采纳';
-          const pvBody = document.createElement('div');
-          pvBody.className = 'prop-tweak-preview-body';
-          pvWrap.appendChild(pvLbl);
-          pvWrap.appendChild(pvBody);
-          const row = document.createElement('div');
-          row.className = 'prop-acts';
-          const btnSaveTweak = document.createElement('button');
-          btnSaveTweakEl = btnSaveTweak;
-          btnSaveTweak.type = 'button';
-          btnSaveTweak.className = 'prop-btn prop-btn-accept';
-          btnSaveTweak.textContent = '✓ 采纳微调版';
-          const syncTweakUi = () => {
-            ta.style.height = 'auto';
-            ta.style.height = `${Math.max(54, Math.min(240, ta.scrollHeight + 4))}px`;
-            const val = ta.value;
-            btnSaveTweak.disabled = cardBusy || !val.trim();
-            if (renderPreviewFn || renderDiffSeg) {
-              pvWrap.classList.remove('hidden');
-              pvBody.innerHTML = renderPreviewFn ? renderPreviewFn(val) : renderDiffSeg(val);
-            }
-          };
-          ta.addEventListener('input', syncTweakUi);
-          ta.addEventListener('keydown', (ev) => {
-            if (ev.isComposing || ev.keyCode === 229) return;
-            if ((ev.ctrlKey || ev.metaKey) && !ev.shiftKey && ev.key === 'Enter') {
-              ev.preventDefault();
-              ev.stopPropagation();
-              if (!cardBusy && !btnSaveTweak.disabled) btnSaveTweak.click();
-            } else if (ev.key === 'Escape') {
-              ev.preventDefault();
-              ev.stopPropagation();
-              if (!cardBusy) {
-                tweakBox.classList.add('hidden');
-                if (typeof opts.onViewChange === 'function') opts.onViewChange(activeViewMode);
-              }
-            }
-          });
-          btnSaveTweak.onclick = async () => {
-            const val = ta.value;
-            if (cardBusy || !val.trim()) return;
-            setCardBusy(true);
-            btnSaveTweak.textContent = '采纳中…';
-            try {
-              const normVal = val.replace(/\r\n?/g, '\n');
-              const normProp = String(prop.proposedText || '').replace(/\r\n?/g, '\n');
-              const overrideVal = normVal === normProp ? undefined : val;
-              if (opts.onAccept) await opts.onAccept(prop, overrideVal);
-            } finally {
-              btnSaveTweak.textContent = '✓ 采纳微调版';
-              setCardBusy(false);
-            }
-          };
-          const btnCancelTweak = document.createElement('button');
-          btnCancelTweak.type = 'button';
-          btnCancelTweak.className = 'prop-btn';
-          btnCancelTweak.textContent = '取消';
-          btnCancelTweak.onclick = () => {
-            if (cardBusy) return;
-            tweakBox.classList.add('hidden');
-            if (typeof opts.onViewChange === 'function') opts.onViewChange(activeViewMode);
-          };
-          row.appendChild(btnSaveTweak);
-          row.appendChild(btnCancelTweak);
-          tweakBox.appendChild(ta);
-          tweakBox.appendChild(pvWrap);
-          tweakBox.appendChild(row);
-          card.appendChild(tweakBox);
-          syncTweakUi();
-          ta.focus();
-          if (typeof opts.onViewChange === 'function') opts.onViewChange('tweak');
-        };
+        btnTweak.title = '直接微调后再采纳落盘（也可直接双击上方提案正文进入修改）';
+        btnTweak.onclick = () => openTweakEditor({ toggle: true });
         acts.appendChild(btnTweak);
       }
 
@@ -776,9 +966,8 @@
       btnRej.textContent = '打回重改';
       btnRej.onclick = () => {
         if (cardBusy) return;
-        if (tweakBox && !tweakBox.classList.contains('hidden')) {
-          tweakBox.classList.add('hidden');
-          if (typeof opts.onViewChange === 'function') opts.onViewChange(activeViewMode);
+        if (tweakPanel && !tweakPanel.el.classList.contains('hidden')) {
+          closeTweakEditor({ notify: true });
         }
         if (rejectBox) { rejectBox.classList.toggle('hidden'); return; }
         rejectBox = document.createElement('div');

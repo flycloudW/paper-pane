@@ -7,6 +7,7 @@
     parseBlocks, spliceBlockText, insertAfterBlockText, deleteBlockText,
     mergeArbitraryParagraphsText, moveBlockText,
     escHtml, renderKatex, renderRichSnippetHtml, stripDisplayMathDelimiters, applyPresetStyle,
+    sanitizeDocxMathHtml,
     normRelKey, normalizeBlockRaw, computeBlockAnchor, makeBlockSnippet,
     computeFileBlockAnchors, formatRevisionPrompt,
   } = window.PaperBlocks || {};
@@ -139,7 +140,7 @@
         pageEl.style.setProperty('--page-pad-x-px', `${padL.toFixed(2)}px`);
       }
       if (Number.isFinite(padR)) {
-        pageEl.classList.toggle('is-narrow-right-margin', padR < 88);
+        pageEl.classList.toggle('is-narrow-right-margin', padR < 90);
       }
     }
 
@@ -1809,10 +1810,21 @@
           pendingIndex: pos,
           pendingTotal,
           isDocx: isDocxCur,
+          isTex: isTexCur,
+          docPath: filePath,
+          targetBlock: blk ? {
+            type: blk.type,
+            level: blk.level || 0,
+            role: blk.role || '',
+            bodyIndex: blk.bodyIndex ?? -1,
+            inlineMaths: blk.inlineMaths || null,
+          } : null,
           docxInlineMaths: (blk && blk.inlineMaths) || null,
           isDocxMathBlock,
           docxBlockLatex: (blk && blk.latex) || '',
           docxBlockMathml: (blk && blk.mathml) || '',
+          renderInlineMathHtml: (tex) => renderKatex(tex, false),
+          sanitizeDocxMathHtml,
           renderDiffSegment: (seg) => renderRichSnippetHtml(seg, { ...renderRichOpts, allowDisplayMath: true, allowInlineLatex: true, allowMarkdown: !isDocxCur }),
           renderNoteHtml: (txt) => renderRichSnippetHtml(txt, { ...renderRichOpts, allowDisplayMath: false, allowInlineLatex: true, allowMarkdown: true }),
           renderRenderedPreview,

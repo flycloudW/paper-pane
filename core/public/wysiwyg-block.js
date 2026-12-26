@@ -93,16 +93,36 @@
     return stack.length === 0;
   }
 
-  function hasUnrecognizedHtmlInDocx(s) {
-    const stripped = String(s || '').replace(/<\/?(?:b|i|sup|sub)>/gi, '');
+  function stripDocxInlineLatexForHtmlCheck(s) {
+    const str = String(s || '');
+    let out = '';
+    for (let i = 0; i < str.length; i++) {
+      if (str[i] === '\\' && str[i + 1] === '$' && !isEscapedAt(str, i)) { out += '  '; i++; continue; }
+      if (str[i] === '\\' && str[i + 1] === '(' && !isEscapedAt(str, i)) {
+        const pe = findClosingDocxParenMath(str, i);
+        if (pe > i + 2) { out += ' '; i = pe + 1; continue; }
+      }
+      if (str[i] === '$' && str[i + 1] !== '$' && !isEscapedAt(str, i)) {
+        const de = findClosingDocxInlineDollar(str, i);
+        if (de > i + 1) { out += ' '; i = de; continue; }
+      }
+      out += str[i];
+    }
+    return out;
+  }
+
+  function hasUnrecognizedHtmlInDocx(s, allowInlineLatex = false) {
+    const base = allowInlineLatex ? stripDocxInlineLatexForHtmlCheck(s) : String(s || '');
+    const stripped = base.replace(/<\/?(?:b|i|sup|sub)>/gi, '');
     return RAW_HTML_TAG_RE.test(stripped);
   }
 
-  function analyzeBlockForWysiwyg(block, { isDocx = false, isTex = false } = {}) {
+  function analyzeBlockForWysiwyg(block, { isDocx = false, isTex = false, allowInlineLatexInDocx = false } = {}) {
     if (!block || !['paragraph', 'heading', 'caption'].includes(block.type)) return null;
     const raw = String(block.raw ?? '').replace(/\r\n/g, '\n');
     if (isDocx) {
-      if (!hasBalancedDocxTags(raw) || hasUnrecognizedHtmlInDocx(raw)) return null;
+      if (allowInlineLatexInDocx && hasUnescapedDisplayMath(raw)) return null;
+      if (!hasBalancedDocxTags(raw) || hasUnrecognizedHtmlInDocx(raw, allowInlineLatexInDocx)) return null;
       return { kind: 'docx', blockType: block.type, level: block.level || 0, prefix: '', suffix: '', body: raw };
     }
     if (isTex) {
@@ -297,6 +317,30 @@
     return sp;
   }
 
+  function findClosingDocxInlineDollar(s, openIdx) {
+    const fn = window.PaperBlocks && typeof window.PaperBlocks.findClosingInlineDollar === 'function'
+      ? window.PaperBlocks.findClosingInlineDollar
+      : findClosingDollar;
+    const end = fn(s, openIdx);
+    if (end <= openIdx + 1) return -1;
+    const inner = s.slice(openIdx + 1, end);
+    if (/⟦(?:公式|粘贴公式)\d+⟧/.test(inner) || /<\/?(?:b|i|sup|sub)>/i.test(inner)) return -1;
+    return end;
+  }
+
+  function findClosingDocxParenMath(s, openIdx) {
+    if (s[openIdx] !== '\\' || s[openIdx + 1] !== '(') return -1;
+    for (let j = openIdx + 2; j < s.length - 1; j++) {
+      if (s[j] === '\n') return -1;
+      if (s[j] === '\\' && s[j + 1] === ')' && !isEscapedAt(s, j)) {
+        const inner = s.slice(openIdx + 2, j);
+        if (!inner.trim() || /⟦(?:公式|粘贴公式)\d+⟧/.test(inner) || /<\/?(?:b|i|sup|sub)>/i.test(inner)) return -1;
+        return j;
+      }
+    }
+    return -1;
+  }
+
   function appendDocxNodes(parent, text, ctx) {
     const s = String(text || '');
     const stack = [parent];
@@ -320,6 +364,31 @@
           stack[stack.length - 1].appendChild(makeDocxMathChip(pm[0], ctx));
           i += pm[0].length;
           continue;
+        }
+      }
+      if (ctx.allowInlineLatexInDocx) {
+        if (s[i] === '\\' && s[i + 1] === '$' && !isEscapedAt(s, i)) {
+          buf += '\\$';
+          i += 2;
+          continue;
+        }
+        if (s[i] === '\\' && s[i + 1] === '(' && !isEscapedAt(s, i)) {
+          const pe = findClosingDocxParenMath(s, i);
+          if (pe > i + 2) {
+            pushText(buf); buf = '';
+            stack[stack.length - 1].appendChild(makeMathChip(s.slice(i + 2, pe), '\\(', ctx));
+            i = pe + 2;
+            continue;
+          }
+        }
+        if (s[i] === '$' && s[i + 1] !== '$' && !isEscapedAt(s, i)) {
+          const de = findClosingDocxInlineDollar(s, i);
+          if (de > i + 1) {
+            pushText(buf); buf = '';
+            stack[stack.length - 1].appendChild(makeMathChip(s.slice(i + 1, de), '$', ctx));
+            i = de + 1;
+            continue;
+          }
         }
       }
       if (s[i] === '<') {
@@ -1466,7 +1535,10 @@
       foot.className = 'wys-mp-foot';
       const hint = document.createElement('span');
       hint.className = 'wys-mp-hint';
-      hint.textContent = 'Enter 转 Word 原生公式 · Esc 取消';
+      const isDeferredLatexMode = Boolean(ctx.allowInlineLatexInDocx && typeof onConvertDocxLatex !== 'function');
+      hint.textContent = isDeferredLatexMode
+        ? 'Enter 应用到提案 · Esc 取消（未改保留原公式，改后采纳时转 Word 原生公式）'
+        : 'Enter 转 Word 原生公式 · Esc 取消';
       const acts = document.createElement('div');
       acts.className = 'wys-mp-acts';
       if ((info.latex || info.ommlXml) && onCopyDocxChip) {
@@ -1514,6 +1586,20 @@
               return true;
             }
             if (!isNew && nextTex === origLatex && origLatex !== '') {
+              close({ revert: false, focusSurface });
+              return true;
+            }
+            if (ctx.allowInlineLatexInDocx && typeof onConvertDocxLatex !== 'function') {
+              chip.className = 'wys-chip wys-math-chip';
+              chip.dataset.wysKind = 'math';
+              chip.dataset.wysDelim = '$';
+              chip.dataset.wysTex = nextTex;
+              delete chip.dataset.wysToken;
+              delete chip.dataset.wysLatex;
+              chip.title = '点击编辑行内公式（采纳时自动转为 Word 原生公式）';
+              chip.innerHTML = ctx.renderInlineMathHtml(nextTex);
+              isNewChip = false;
+              onSync();
               close({ revert: false, focusSurface });
               return true;
             }
@@ -1645,6 +1731,7 @@
   function createWysiwygController(opts) {
     const {
       block, isDocx = false, isTex = false, initialRole = '',
+      allowInlineLatexInDocx = false, commitOnSave = true,
       renderInlineMathHtml, sanitizeDocxMathHtml,
       inlineMaths = null, extraOmmls = null, extraMathmls = null, extraLatexs = null,
       bodyIndex = -1, docPath = '',
@@ -1653,12 +1740,14 @@
       onError = null, onTrackCommit = null,
     } = opts;
 
-    let meta = analyzeBlockForWysiwyg(block, { isDocx, isTex });
+    const docxInlineLatex = Boolean(isDocx && allowInlineLatexInDocx);
+    let meta = analyzeBlockForWysiwyg(block, { isDocx, isTex, allowInlineLatexInDocx: docxInlineLatex });
     if (!meta) return null;
 
     const ctx = {
       renderInlineMathHtml, sanitizeDocxMathHtml, inlineMaths,
       extraOmmls, extraMathmls, extraLatexs, bodyIndex,
+      allowInlineLatexInDocx: docxInlineLatex,
     };
     let curRole = initialRole || (block.role || '');
 
@@ -1780,7 +1869,7 @@
         const k = e.key.toLowerCase();
         if (k === 'b') { e.preventDefault(); e.stopPropagation(); applyFormat('bold'); return; }
         if (k === 'i') { e.preventDefault(); e.stopPropagation(); applyFormat('italic'); return; }
-        if (k === 's') { e.preventDefault(); e.stopPropagation(); flushAndCommitFromKey(true); return; }
+        if (k === 's' && commitOnSave !== false) { e.preventDefault(); e.stopPropagation(); flushAndCommitFromKey(true); return; }
       }
       if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key === 'Enter') {
         e.preventDefault(); e.stopPropagation(); flushAndCommitFromKey(false); return;
@@ -1936,7 +2025,7 @@
       } else if (kind === 'code' && !isDocx) {
         toggleInlineTag(surface, 'code', ['CODE'], 'code', { splitLines });
         syncNow();
-      } else if (kind === 'math' && !isDocx) {
+      } else if (kind === 'math' && (!isDocx || (docxInlineLatex && typeof onAllocDocxMathToken !== 'function'))) {
         const range = getSafeRangeInSurface(surface);
         const selTex = sanitizeMathInput(range.toString(), '$');
         const initTex = selTex || 'x';
@@ -1967,7 +2056,7 @@
     };
 
     const syncFromRaw = (nextRaw, nextRole) => {
-      const nextMeta = analyzeBlockForWysiwyg({ ...block, raw: nextRaw }, { isDocx, isTex });
+      const nextMeta = analyzeBlockForWysiwyg({ ...block, raw: nextRaw }, { isDocx, isTex, allowInlineLatexInDocx: docxInlineLatex });
       if (!nextMeta) return false;
       mathPop.close({ revert: false, focusSurface: false });
       meta = nextMeta;
@@ -2032,7 +2121,7 @@
       isPopOpen: () => mathPop.isOpen(),
       isPopCommitting: () => mathPop.isCommitting(),
       flushPopBeforeCommit: () => mathPop.flushBeforeCommit(),
-      closePop: () => mathPop.close({ revert: false, focusSurface: false }),
+      closePop: (closeOpts) => mathPop.close({ revert: false, focusSurface: false, ...(closeOpts || {}) }),
       getSerialized: () => serializeSurfaceToRaw(surface, meta, { isHeading: isEffectiveHeading() }),
       getSourceText: () => serializeSurfaceToRaw(surface, meta, { keepEmptyAffixes: true, isHeading: isEffectiveHeading() }),
     };

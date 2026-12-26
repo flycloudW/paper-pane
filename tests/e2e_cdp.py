@@ -2584,6 +2584,127 @@ def verify_narrow_a4_scale_and_edit_typography(cdp, work_dir: Path):
     print("NARROW_A4_SCALE_AND_EDIT_TYPOGRAPHY_E2E_PASSED")
 
 
+def verify_proposal_dblclick_wysiwyg_tweak(cdp, work_dir: Path, base_url: str):
+    # 1. Markdown proposal: double-click directly on diff text -> 1:1 WYSIWYG tweak -> Ctrl+Enter accept
+    md_f = work_dir / "prop_dblclick_wys.md"
+    orig_p = "滤波器脉冲响应 $h(t)$ 与输入信号 $x(t)$ 共同决定系统输出特征。"
+    prop_p = "线性时不变滤波器的脉冲响应 $h(t)$ 与输入信号 $x(t)$ 共同决定输出频谱特征。"
+    md_f.write_text(f"# 双击微调验证\n\n{orig_p}\n", encoding="utf-8")
+    cdp.eval(f"""(() => {{
+      const bar = document.getElementById('pathInputBar');
+      if (bar.classList.contains('hidden')) document.getElementById('btnTogglePathEdit').click();
+      document.getElementById('filePathInput').value = {json.dumps(str(md_f))};
+      document.getElementById('btnOpenPath').click();
+    }})()""")
+    wait_for(cdp, "document.getElementById('fileNameLabel').textContent === 'prop_dblclick_wys.md'")
+    req = urllib.request.Request(
+        f"{base_url}/api/proposals/submit",
+        data=json.dumps({
+            "mdPath": str(md_f), "targetKind": "block", "baseText": orig_p, "proposedText": prop_p,
+            "rationale": "补充线性时不变前提并精准化输出表述", "workerLabel": "主对话",
+        }).encode("utf-8"),
+        headers={"Content-Type": "application/json"}, method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=15) as resp:
+        assert json.loads(resp.read().decode("utf-8"))["ok"]
+    wait_for(cdp, "Boolean(document.querySelector('.prop-review-card .prop-diff-slot.is-tweakable .prop-diff-box'))")
+
+    # Double-click directly on the proposal diff box (NOT clicking .prop-btn-tweak!)
+    cdp.eval("document.querySelector('.prop-review-card .prop-diff-box').dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))")
+    wait_for(cdp, "Boolean(document.querySelector('.prop-review-card .prop-tweak-box .be-wysiwyg-surface[contenteditable=\"true\"]'))")
+    md_st = cdp.eval("""(() => {
+      const card = document.querySelector('.prop-review-card');
+      const p = card.closest('.paper-block').querySelector('.paper-p');
+      const surf = card.querySelector('.prop-tweak-box .be-wysiwyg-surface');
+      const pCs = getComputedStyle(p);
+      const sCs = getComputedStyle(surf);
+      return {
+        diffHidden: card.querySelector('.prop-diff-slot').classList.contains('hidden'),
+        outerActsHidden: card.querySelector(':scope > .prop-acts').classList.contains('hidden'),
+        fontMatch: pCs.fontFamily === sCs.fontFamily && Math.abs(parseFloat(pCs.fontSize) - parseFloat(sCs.fontSize)) <= 0.5,
+        mathChips: surf.querySelectorAll('.wys-math-chip math').length,
+        modeBtnTxt: card.querySelector('.prop-tweak-mode-btn')?.textContent?.trim() || '',
+      };
+    })()""")
+    assert md_st["diffHidden"] and md_st["outerActsHidden"] and md_st["fontMatch"] and md_st["mathChips"] == 2 and md_st["modeBtnTxt"] == "源码", md_st
+
+    # Toggle to 源码 and back to 可视化, then tweak inline and accept via Ctrl+Enter
+    cdp.eval("document.querySelector('.prop-review-card .prop-tweak-mode-btn').click()")
+    wait_for(cdp, "!document.querySelector('.prop-review-card .prop-tweak-ta').classList.contains('hidden')")
+    cdp.eval("document.querySelector('.prop-review-card .prop-tweak-mode-btn').click()")
+    wait_for(cdp, "document.querySelector('.prop-review-card .prop-tweak-ta').classList.contains('hidden')")
+    cdp.eval("""(() => {
+      const surf = document.querySelector('.prop-review-card .prop-tweak-box .be-wysiwyg-surface');
+      surf.appendChild(document.createTextNode('（双击直改）'));
+      surf.dispatchEvent(new Event('input', { bubbles: true }));
+      surf.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true }));
+    })()""")
+    wait_for(cdp, "document.querySelectorAll('.prop-review-card').length === 0 && document.getElementById('paperSheet').textContent.includes('（双击直改）')")
+    saved_md = md_f.read_text(encoding="utf-8")
+    assert "（双击直改）" in saved_md and "$h(t)$" in saved_md and "$x(t)$" in saved_md, saved_md
+
+    # 2. Native .docx proposal with mixed untouched ⟦公式1⟧ + AI-edited $...$: double-click -> visual edit both -> accept
+    docx_f = work_dir / "prop_dblclick_docx.docx"
+    W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+    M = "http://schemas.openxmlformats.org/officeDocument/2006/math"
+    om_a = '<m:oMath><m:sSub><m:e><m:r><m:t>α</m:t></m:r></m:e><m:sub><m:r><m:t>1</m:t></m:r></m:sub></m:sSub></m:oMath>'
+    om_b = '<m:oMath><m:sSub><m:e><m:r><m:t>β</m:t></m:r></m:e><m:sub><m:r><m:t>2</m:t></m:r></m:sub></m:sSub></m:oMath>'
+    doc_xml = (
+        f'<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="{W}" xmlns:m="{M}"><w:body>'
+        f'<w:p><w:r><w:t>采样系数 </w:t></w:r>{om_a}<w:r><w:t> 与衰减因子 </w:t></w:r>{om_b}<w:r><w:t> 控制带通特性。</w:t></w:r></w:p>'
+        '</w:body></w:document>'
+    )
+    with zipfile.ZipFile(docx_f, "w") as z:
+        z.writestr("[Content_Types].xml", '<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>')
+        z.writestr("_rels/.rels", '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>')
+        z.writestr("word/document.xml", doc_xml)
+    cdp.eval(f"""(() => {{
+      const bar = document.getElementById('pathInputBar');
+      if (bar.classList.contains('hidden')) document.getElementById('btnTogglePathEdit').click();
+      document.getElementById('filePathInput').value = {json.dumps(str(docx_f))};
+      document.getElementById('btnOpenPath').click();
+    }})()""")
+    wait_for(cdp, "document.getElementById('fileNameLabel').textContent === 'prop_dblclick_docx.docx'")
+    with urllib.request.urlopen(f"{base_url}/api/file?path={urllib.parse.quote(str(docx_f), safe='')}", timeout=10) as resp:
+        blk = next(b for b in json.loads(resp.read().decode("utf-8"))["docx"]["blocks"] if b["type"] == "paragraph")
+    req2 = urllib.request.Request(
+        f"{base_url}/api/proposals/submit",
+        data=json.dumps({
+            "mdPath": str(docx_f), "targetKind": "block", "bodyIndex": blk["bodyIndex"],
+            "baseText": blk["raw"], "proposedText": blk["raw"].replace("⟦公式2⟧", "$\\beta_{\\mathrm{eff}}$"),
+            "rationale": "将第二处符号细化为有效衰减因子，保留第一处原公式", "workerLabel": "主对话",
+        }).encode("utf-8"),
+        headers={"Content-Type": "application/json"}, method="POST",
+    )
+    with urllib.request.urlopen(req2, timeout=15) as resp:
+        assert json.loads(resp.read().decode("utf-8"))["ok"]
+    wait_for(cdp, "Boolean(document.querySelector('.prop-review-card .prop-diff-box'))")
+    cdp.eval("document.querySelector('.prop-review-card .prop-diff-box').dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))")
+    wait_for(cdp, "document.querySelectorAll('.prop-review-card .prop-tweak-box .wys-docx-math-chip').length === 1 && document.querySelectorAll('.prop-review-card .prop-tweak-box .wys-math-chip').length === 1")
+    time.sleep(0.15)
+    cdp.shot(SHOT_DIR / "25_proposal_dblclick_wysiwyg_tweak.png")
+
+    # Click untouched ⟦公式1⟧ chip, edit LaTeX -> Enter converts to $...$, then accept onto .docx
+    cdp.eval("document.querySelector('.prop-review-card .prop-tweak-box .wys-docx-math-chip').click()")
+    wait_for(cdp, "Boolean(document.querySelector('.prop-review-card .wys-math-pop:not(.hidden) .wys-mp-input'))")
+    cdp.eval("""(() => {
+      const inp = document.querySelector('.prop-review-card .wys-math-pop .wys-mp-input');
+      inp.value = '\\\\gamma_1';
+      inp.dispatchEvent(new Event('input', { bubbles: true }));
+      inp.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    })()""")
+    wait_for(cdp, "document.querySelector('.prop-review-card .prop-tweak-ta').value.includes('$\\\\gamma_1$')")
+    ta_after = cdp.eval("document.querySelector('.prop-review-card .prop-tweak-ta').value")
+    assert "$\\gamma_1$" in ta_after and "$\\beta_{\\mathrm{eff}}$" in ta_after and "⟦公式1⟧" not in ta_after, ta_after
+    cdp.eval("document.querySelector('.prop-review-card .prop-tweak-box .prop-btn-accept').click()")
+    wait_for(cdp, "document.querySelectorAll('.prop-review-card').length === 0")
+    with zipfile.ZipFile(docx_f, "r") as z:
+        xml_after = z.read("word/document.xml").decode("utf-8")
+    plain_xml = re.sub(r"<[^>]+>", "", xml_after)
+    assert "γ1" in plain_xml and "βeff" in plain_xml and "oMath" in xml_after, xml_after
+    print("PROPOSAL_DBLCLICK_WYSIWYG_TWEAK_E2E_PASSED")
+
+
 def main():
     assert SAMPLE_MD.exists(), f"Missing sample fixture: {SAMPLE_MD}"
     assert EDGE_BIN.exists(), f"Missing browser binary: {EDGE_BIN}"
@@ -2623,6 +2744,7 @@ def main():
         verify_docx_formula_audit_and_table_math(cdp, work_dir, base_url)
         verify_cross_ref_ctrl_click(cdp, work_dir)
         verify_narrow_a4_scale_and_edit_typography(cdp, work_dir)
+        verify_proposal_dblclick_wysiwyg_tweak(cdp, work_dir, base_url)
         verify_real_word_render(base_url, work_dir)
 
         assert len(cdp.errors) == 0, f"Console/JS errors: {cdp.errors}"
