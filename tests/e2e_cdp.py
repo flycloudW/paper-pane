@@ -1414,7 +1414,7 @@ def verify_wysiwyg_and_bookmark_layout(cdp, work_dir):
         txt: rib.innerText,
         btnTitle: bmBtn ? bmBtn.title : '',
         ph: inp ? inp.placeholder : '',
-        noOverlapSame: r2.bottom <= rr.top + 1,
+        noOverlapSame: r2.bottom <= rr.top + 1 || r2.left >= rr.right - 1,
         hoverHiddenOnNoteFocus: parseFloat(getComputedStyle(h2).opacity) === 0,
       };
     })()""")

@@ -139,8 +139,7 @@
         pageEl.style.setProperty('--page-pad-x-px', `${padL.toFixed(2)}px`);
       }
       if (Number.isFinite(padR)) {
-        pageEl.classList.toggle('is-narrow-right-margin', padR < 58);
-        pageEl.classList.toggle('is-compact-right-margin', padR < 96);
+        pageEl.classList.toggle('is-narrow-right-margin', padR < 88);
       }
     }
 
@@ -1454,12 +1453,12 @@
         el.classList.toggle('blk-has-done', Boolean(tag && tag.status === 'done'));
         const hoverBtn = el.querySelector('.blk-tag-btn');
         if (hoverBtn) {
-          hoverBtn.textContent = '🏷';
+          hoverBtn.innerHTML = `<svg class="blk-act-ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/><line x1="7" y1="7" x2="7.01" y2="7"/></svg><span>${meta ? '编辑待改' : '标记待改'}</span>`;
           hoverBtn.classList.toggle('is-tagged', Boolean(meta));
-          hoverBtn.setAttribute('aria-label', meta ? '编辑标签' : '标记待改');
+          hoverBtn.setAttribute('aria-label', meta ? '编辑待改' : '标记待改');
           hoverBtn.title = meta
             ? `编辑待改标签（当前：${meta.label}，不改原文件）`
-            : '标记待改（不改原文件）';
+            : '给此段落添加待修改标签（不改原文件）';
         }
 
         if (meta) {
@@ -2069,9 +2068,9 @@
         sheetEl.querySelectorAll('.paper-block .blk-bm-btn').forEach((btn) => {
           const host = btn.closest('.paper-block');
           const isHit = Boolean(host && bmIdx >= 0 && Number(host.dataset.idx) === bmIdx);
-          btn.textContent = '📍';
+          btn.innerHTML = `<svg class="blk-act-ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg><span>${isHit ? '已标此处' : '改到这里'}</span>`;
           btn.classList.toggle('is-active', isHit);
-          btn.setAttribute('aria-label', isHit ? '当前进度' : '改到这里');
+          btn.setAttribute('aria-label', isHit ? '已标此处' : '改到这里');
           btn.title = isHit
             ? '当前进度标记（点此写备忘，不改原文件）'
             : '标记上次改到这里，下次打开可一键跳回继续改（不改原文件）';
@@ -2198,10 +2197,10 @@
           el.title = blk.lockReason || blk.protectedReason || '该 Word 原生对象受保护（只读）';
         }
         const lockIndHtml = hardLocked
-          ? '<span class="blk-lock-ind is-hard" title="Word 原生受保护只读对象" aria-label="Word 原生受保护只读对象">🔒</span>'
-          : (softLocked ? '<span class="blk-lock-ind is-soft" title="含超链接或特殊内联，双击确认解锁编辑" aria-label="含超链接或特殊内联，双击确认解锁编辑">🔓</span>' : '');
+          ? '<span class="blk-lock-ind is-hard" title="Word 原生受保护只读对象" aria-label="Word 原生受保护只读对象">🔒 只读</span>'
+          : (softLocked ? '<span class="blk-lock-ind is-soft" title="含超链接或特殊内联，双击确认解锁编辑" aria-label="含超链接或特殊内联，双击确认解锁编辑">🔓 可解锁</span>' : '');
         const tagBtnHtml = (blk.type !== 'image' && blk.type !== 'texmeta')
-          ? '<button type="button" class="blk-tag-btn" data-blk-ui="1" aria-label="标记待改" title="标记待改（不改原文件）">🏷</button>'
+          ? '<button type="button" class="blk-tag-btn" data-blk-ui="1" aria-label="标记待改" title="给此段落添加待修改标签（不改原文件）"><svg class="blk-act-ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/><line x1="7" y1="7" x2="7.01" y2="7"/></svg><span>标记待改</span></button>'
           : '';
         el.innerHTML = `<span class="block-hover-tag">${lockIndHtml}${tagBtnHtml}</span>${renderDocBlockHtml(blk, isTex, -1, eqNums[idx] || 0, isDocx)}`;
         if (isMovableBlock(blk)) {
@@ -2235,7 +2234,7 @@
             copyMathBtn.className = 'blk-copy-math-btn';
             copyMathBtn.setAttribute('aria-label', '复制公式');
             copyMathBtn.title = '复制原公式源码（可直接粘贴到编辑区）';
-            copyMathBtn.textContent = '📋';
+            copyMathBtn.innerHTML = '<svg class="blk-act-ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg><span>复制公式</span>';
             copyMathBtn.addEventListener('mousedown', (e) => e.stopPropagation());
             copyMathBtn.addEventListener('dblclick', (e) => e.stopPropagation());
             copyMathBtn.addEventListener('click', (e) => {
@@ -2274,7 +2273,7 @@
           bmBtn.setAttribute('data-bm-ui', '1');
           bmBtn.setAttribute('aria-label', '改到这里');
           bmBtn.title = '标记上次改到这里，下次打开可一键跳回继续改（不改原文件）';
-          bmBtn.textContent = '📍';
+          bmBtn.innerHTML = '<svg class="blk-act-ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg><span>改到这里</span>';
           bmBtn.addEventListener('mousedown', (e) => e.stopPropagation());
           bmBtn.addEventListener('dblclick', (e) => e.stopPropagation());
           bmBtn.addEventListener('click', async (e) => {
