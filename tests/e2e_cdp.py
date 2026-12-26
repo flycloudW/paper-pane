@@ -705,13 +705,27 @@ def verify_close_dark_drop_and_review(cdp: CDP, work_dir: Path, base_url: str):
     cdp.eval("document.getElementById('dropOverlay').click()")
     wait_for(cdp, "document.getElementById('dropOverlay').classList.contains('hidden')")
 
-    # 5. Open scratch_ch.md -> stage subagent proposal -> inspect in-place diff + review drawer -> accept!
+    # 5. Welcome "粘贴路径打开" (even if clipboard.readText hangs!) reveals #welcomePathRow and opens pasted Markdown file:// link
     scratch_md = work_dir / "scratch_ch.md"
+    scratch_uri = f"[scratch_ch.md]({scratch_md.as_uri()})"
+    cdp.eval("""(() => {
+      const origClip = navigator.clipboard;
+      try {
+        Object.defineProperty(navigator, 'clipboard', {
+          configurable: true,
+          value: { readText: () => new Promise(() => {}) },
+        });
+      } catch {}
+      document.getElementById('btnWelcomePaste').click();
+      window.__origClipRestore = () => { try { Object.defineProperty(navigator, 'clipboard', { configurable: true, value: origClip }); } catch {} };
+    })()""")
+    wait_for(cdp, "!document.getElementById('welcomePathRow').classList.contains('hidden')")
     cdp.eval(f"""(() => {{
-      const bar = document.getElementById('pathInputBar');
-      if (bar.classList.contains('hidden')) document.getElementById('btnTogglePathEdit').click();
-      document.getElementById('filePathInput').value = {json.dumps(str(scratch_md))};
-      document.getElementById('btnOpenPath').click();
+      const inp = document.getElementById('welcomePathInput');
+      const ev = new Event('paste', {{ bubbles: true, cancelable: true }});
+      ev.clipboardData = {{ files: [], getData: (t) => (t === 'text/plain' ? {json.dumps(scratch_uri)} : '') }};
+      inp.dispatchEvent(ev);
+      if (window.__origClipRestore) window.__origClipRestore();
     }})()""")
     wait_for(cdp, "document.getElementById('fileNameLabel').textContent === 'scratch_ch.md' && document.querySelectorAll('.paper-block').length >= 3")
 

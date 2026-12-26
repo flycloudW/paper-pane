@@ -168,6 +168,13 @@
             <button id="btnWelcomePaste" class="btn btn-soft" type="button">粘贴路径打开</button>
             <button id="btnWelcomeImport" class="btn btn-soft">导入学校/期刊格式规范</button>
           </div>
+          <div id="welcomePathRow" class="welcome-path-row hidden">
+            <input id="welcomePathInput" class="field" type="text" spellcheck="false" autocomplete="off" placeholder="在此按 Ctrl+V 粘贴路径、file:/// 链接或文件名即可直接打开…" />
+            <button id="btnWelcomeOpenPath" class="btn btn-primary btn-sm" type="button">打开</button>
+          </div>
+          <div id="welcomeAuthBanner" class="welcome-auth-banner hidden" role="alert">
+            <span>侧栏连接令牌已失效（热更新或后台重启导致）。请关闭当前侧栏标签后，重新点击侧栏 PaperPane 图标即可立即恢复。</span>
+          </div>
           <div id="recentSection" class="recent-section hidden">
             <div class="recent-title">最近修改的论文文档</div>
             <div id="recentList" class="recent-list"></div>

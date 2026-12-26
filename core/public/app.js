@@ -1611,8 +1611,37 @@
     );
   }
 
+  function canSafelyReloadPage() {
+    if (window.location.protocol === 'blob:' || window.location.origin === 'null') return false;
+    const tok = resolveClientToken();
+    if (!tok) return true;
+    if (new URLSearchParams(window.location.search || '').has('token')) return true;
+    try {
+      const inj = (typeof window.__ANTIGRAVITY_SIDECAR_CONFIG__ === 'object' && window.__ANTIGRAVITY_SIDECAR_CONFIG__) || null;
+      const cid = (inj && typeof inj.conversationId === 'string' && inj.conversationId) || (window.sidecar && window.sidecar.conversationId) || '';
+      const search = window.__ANTIGRAVITY_SIDECAR_SEARCH__ || window.location.search || '';
+      sessionStorage.setItem('__mdwp_agy_cfg__', JSON.stringify({
+        token: tok,
+        conversationId: cid,
+        remoteHost: Boolean(inj && inj.remoteHost === true),
+        search,
+      }));
+      sessionStorage.setItem('__mdwp_tok__', tok);
+      return sessionStorage.getItem('__mdwp_tok__') === tok;
+    } catch {
+      return false;
+    }
+  }
+
   async function triggerSeamlessPluginReload(reasonMsg = '') {
     if (reloadScheduled || pluginReloadInFlight || isCodexNativeRpc()) return;
+    if (!canSafelyReloadPage()) {
+      if (!pendingPluginReloadNotified) {
+        pendingPluginReloadNotified = true;
+        toast('插件已热更新：重开侧栏即可加载新界面（当前文档可继续安全编辑）');
+      }
+      return;
+    }
     if (isUserActivelyEditing()) {
       pendingPluginReload = true;
       if (!pendingPluginReloadNotified) {
@@ -2311,17 +2340,15 @@
     bindAgentModelEvents();
 
     const openPathInputValue = async (rawVal) => {
-      const cleaned = String(rawVal ?? $('filePathInput').value ?? '')
-        .trim()
-        .replace(/^["'`]+|["'`]+$/g, '')
-        .trim();
+      const cleaned = normalizePastedPathLine(rawVal ?? $('filePathInput').value ?? '');
       if (!cleaned) return;
       $('filePathInput').value = cleaned;
-      const needsResolve = /^file:\/\//i.test(cleaned)
+      if ($('welcomePathInput')) $('welcomePathInput').value = cleaned;
+      const needsResolve = /^(?:file|vscode-file|antigravity):\/\//i.test(cleaned)
         || !/^(?:[A-Za-z]:[\\/]|\/|\\\\)/.test(cleaned)
         || /(?::\d+(?::\d+)?|#L\d+.*)$/i.test(cleaned);
       if (needsResolve) {
-        const handled = await tryOpenPastedCandidates(cleaned, null);
+        const handled = await tryOpenPastedCandidates(cleaned, null, { allowBareFilename: true });
         if (handled) return;
       }
       await openFile(cleaned, false);
@@ -2337,22 +2364,34 @@
     $('filePathInput').addEventListener('keydown', (e) => {
       if (e.key === 'Enter') openPathInputValue($('filePathInput').value).catch((err) => toast(err.message, true));
     });
-    $('filePathInput').addEventListener('paste', (e) => {
-      const cd = e.clipboardData;
-      if (!cd) return;
-      const inp = $('filePathInput');
-      const file = cd.files && cd.files[0] ? cd.files[0] : null;
-      const rawTxt = cd.getData('text/uri-list') || cd.getData('text/plain') || '';
-      const cleanedTxt = String(rawTxt || '').trim().replace(/^["'`]+|["'`]+$/g, '').trim();
-      const isSupportedFile = Boolean(file && /\.(?:md|markdown|tex|docx)$/i.test(file.name || ''));
-      const curVal = inp ? inp.value : '';
-      const isAbsOrUri = /^(?:file:\/\/|[A-Za-z]:[\\/]|\\\\|\/|~\/)/i.test(cleanedTxt);
-      const isFullReplace = !curVal || (inp.selectionStart === 0 && inp.selectionEnd === curVal.length);
-      if (!isSupportedFile && !(looksLikeDocPathClipboard(rawTxt) && (isAbsOrUri || isFullReplace))) return;
-      e.preventDefault();
-      if (cleanedTxt && inp) inp.value = cleanedTxt;
-      tryOpenPastedCandidates(cleanedTxt, file);
-    });
+    const bindPathInputPaste = (inp) => {
+      if (!inp) return;
+      inp.addEventListener('paste', (e) => {
+        const cd = e.clipboardData;
+        if (!cd) return;
+        const file = cd.files && cd.files[0] ? cd.files[0] : null;
+        const rawTxt = cd.getData('text/uri-list') || cd.getData('text/plain') || '';
+        const cleanedTxt = normalizePastedPathLine(rawTxt);
+        const isSupportedFile = Boolean(file && /\.(?:md|markdown|tex|docx)$/i.test(file.name || ''));
+        const curVal = inp.value || '';
+        const isFullReplace = !curVal || (inp.selectionStart === 0 && inp.selectionEnd === curVal.length);
+        const looksDoc = looksLikeDocPathClipboard(rawTxt, { allowBareFilename: isFullReplace });
+        if (!isSupportedFile && !looksDoc) return;
+        e.preventDefault();
+        if (cleanedTxt) inp.value = cleanedTxt;
+        tryOpenPastedCandidates(rawTxt || cleanedTxt, file, { allowBareFilename: true });
+      });
+    };
+    bindPathInputPaste($('filePathInput'));
+    if ($('btnWelcomeOpenPath')) {
+      $('btnWelcomeOpenPath').onclick = () => openPathInputValue($('welcomePathInput') ? $('welcomePathInput').value : '').catch((e) => toast(e.message, true));
+    }
+    if ($('welcomePathInput')) {
+      $('welcomePathInput').addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') openPathInputValue($('welcomePathInput').value).catch((err) => toast(err.message, true));
+      });
+      bindPathInputPaste($('welcomePathInput'));
+    }
 
     $('btnPickFile').onclick = () => { closeAgentModelPopover(false); $('fileModal').classList.remove('hidden'); loadFileList(); };
     $('btnWelcomePick').onclick = () => { closeAgentModelPopover(false); $('fileModal').classList.remove('hidden'); loadFileList(); };
@@ -2465,7 +2504,7 @@
         saveFile().then((ok) => { if (ok && state.autoRefresh && state.mode === 'preview') renderPreview(false); });
       } else if (((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'r') || e.key === 'F5') {
         savePersistedScroll();
-        if (isCodexNativeRpc()) {
+        if (isCodexNativeRpc() || !canSafelyReloadPage()) {
           e.preventDefault();
           if (e.repeat) return;
           (async () => {
@@ -3889,32 +3928,42 @@
     } catch {}
   }
 
-  function looksLikeDocPathClipboard(rawText) {
+  function normalizePastedPathLine(rawLine) {
+    let s = String(rawLine || '').trim();
+    if (!s) return '';
+    s = s.replace(/^["'`「」《》“”‘’]+|["'`「」《》“”‘’]+$/g, '').trim();
+    const mdLink = s.match(/^\[[^\]]*\]\(([^)\s]+)\)$/);
+    if (mdLink) s = mdLink[1].trim().replace(/^<|>$/g, '');
+    return s;
+  }
+
+  function looksLikeDocPathClipboard(rawText, { allowBareFilename = false } = {}) {
     const trimmed = String(rawText || '').trim();
-    if (!trimmed || trimmed.length > 512) return false;
+    if (!trimmed || trimmed.length > 1024) return false;
     const lines = trimmed
       .split(/\r?\n/)
-      .map((l) => l.trim().replace(/^["'`]+|["'`]+$/g, '').trim())
+      .map((l) => normalizePastedPathLine(l))
       .filter(Boolean);
     if (!lines.length || lines.length > 5) return false;
     const remoteSchemeRe = /^(?:https?|ftp|mailto|data|javascript):/i;
-    const fileUriDocRe = /^file:\/\/\/?.+\.(?:md|markdown|tex|docx)(?:[#?].*)?$/i;
+    const localUriDocRe = /^(?:file|vscode-file|antigravity):\/\/\/?.+\.(?:md|markdown|tex|docx)(?:[#?].*)?$/i;
     const hasPathIndicatorRe = /^(?:[A-Za-z]:[\\/]|\\\\|\/|~\/|\.\.?[\\/])|[\\/]/;
     const docSuffixRe = /\.(?:md|markdown|tex|docx)(?::\d+(?::\d+)?|[#?].*)?$/i;
     return lines.every((ln) => {
       if (remoteSchemeRe.test(ln)) return false;
-      if (/^file:\/\//i.test(ln)) return fileUriDocRe.test(ln);
-      if (!hasPathIndicatorRe.test(ln) || !docSuffixRe.test(ln)) return false;
+      if (/^(?:file|vscode-file|antigravity):\/\//i.test(ln)) return localUriDocRe.test(ln);
+      if (!docSuffixRe.test(ln)) return false;
+      if (!allowBareFilename && !hasPathIndicatorRe.test(ln)) return false;
       const pathPart = ln.replace(/(?::\d+(?::\d+)?|[#?].*)$/, '');
       return !/[<>|*?]/.test(pathPart);
     });
   }
 
-  async function tryOpenPastedCandidates(rawText, file = null) {
-    const text = String(rawText || '').trim().replace(/^["'`]+|["'`]+$/g, '').trim();
+  async function tryOpenPastedCandidates(rawText, file = null, { allowBareFilename = false } = {}) {
+    const text = String(rawText || '').trim();
     const looksLikeDoc = Boolean(
       (file && /\.(?:md|markdown|tex|docx)$/i.test(file.name || '')) ||
-      looksLikeDocPathClipboard(text)
+      looksLikeDocPathClipboard(text, { allowBareFilename })
     );
     if (!looksLikeDoc) return false;
     if (file && !file.path && !text) {
@@ -3929,7 +3978,7 @@
     if (file && file.path) candidates.push(file.path);
     if (text) {
       for (const ln of text.split(/\r?\n/)) {
-        const clean = ln.trim().replace(/^["'`]+|["'`]+$/g, '').trim();
+        const clean = normalizePastedPathLine(ln);
         if (clean) candidates.push(clean);
       }
     }
@@ -3961,29 +4010,48 @@
     return false;
   }
 
+  async function readClipboardTextWithTimeout(ms = 350) {
+    if (!navigator.clipboard || typeof navigator.clipboard.readText !== 'function') {
+      return { ok: false, denied: true, text: '' };
+    }
+    let timer = null;
+    try {
+      const text = await Promise.race([
+        navigator.clipboard.readText().then((v) => String(v || '')),
+        new Promise((_, rej) => { timer = setTimeout(() => rej(new Error('clipboard_timeout')), ms); }),
+      ]);
+      return { ok: true, denied: false, text };
+    } catch {
+      return { ok: false, denied: true, text: '' };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   async function openFromClipboardText() {
     let warned = false;
-    let clipDenied = false;
-    try {
-      if (navigator.clipboard && typeof navigator.clipboard.readText === 'function') {
-        const txt = (await navigator.clipboard.readText()) || '';
-        if (txt.trim()) {
-          const handled = await tryOpenPastedCandidates(txt);
-          if (handled) return;
-          toast('剪贴板里不是 .md / .tex / .docx 文件路径，已为你展开路径输入框', true);
-          warned = true;
-        }
-      }
-    } catch {
-      clipDenied = true;
+    const clip = await readClipboardTextWithTimeout(350);
+    if (clip.ok && clip.text.trim()) {
+      const handled = await tryOpenPastedCandidates(clip.text, null, { allowBareFilename: true });
+      if (handled) return;
+      toast('剪贴板里不是 .md / .tex / .docx 文件路径，请在输入框中粘贴路径', true);
+      warned = true;
     }
-    $('pathInputBar').classList.remove('hidden');
-    $('filePathInput').focus();
+    const useWelcomeRow = state.mode === 'welcome' && $('welcomePathRow') && $('welcomePathInput');
+    if (useWelcomeRow) {
+      $('welcomePathRow').classList.remove('hidden');
+      $('welcomePathInput').focus();
+      $('welcomePathInput').select();
+    } else {
+      $('pathInputBar').classList.remove('hidden');
+      $('filePathInput').focus();
+      $('filePathInput').select();
+    }
     if (!warned) {
       toast(
-        isCodexAppHost() && clipDenied
-          ? 'Codex 沙箱限制了按钮读取剪贴板，请直接在此粘贴路径回车，或在空白处按 Ctrl+V'
-          : '请在此粘贴绝对路径后按回车，或在空白处直接按 Ctrl+V'
+        clip.denied
+          ? '宿主限制了按钮直接读剪贴板，请直接在此按 Ctrl+V 粘贴路径（粘贴即自动打开）'
+          : '请在此按 Ctrl+V 粘贴路径或文件名（粘贴即自动打开）'
       );
     }
   }
@@ -4364,6 +4432,7 @@
     try {
       const bootUrl = isCodexAppHost() ? '/api/bootstrap?host=codex-app' : '/api/bootstrap';
       const boot = await api(bootUrl);
+      if ($('welcomeAuthBanner')) $('welcomeAuthBanner').classList.add('hidden');
       if (Array.isArray(boot.workspaceRoots) && boot.workspaceRoots.length && !hostWorkspaceRoots.length) {
         hostWorkspaceRoots = boot.workspaceRoots.filter((u) => typeof u === 'string' && u.trim());
       }
@@ -4401,6 +4470,8 @@
     } catch (err) {
       $('chkAutoRefresh').checked = state.autoRefresh;
       syncDocxUiBar();
+      const isAuthErr = Boolean(err && (err.status === 401 || err.status === 403 || /Unauthorized|Forbidden/i.test(String(err.message || ''))));
+      if (isAuthErr && $('welcomeAuthBanner')) $('welcomeAuthBanner').classList.remove('hidden');
       toast(`初始化失败: ${err.message}`, true);
     }
   }

@@ -32,13 +32,55 @@ export const UNIVERSAL_PRELOAD = `(function(){
   };
 })();\n`;
 
+export const AGY_PRELOAD_BOOTSTRAP = `(function(){
+  try {
+    var inj = (typeof window.__ANTIGRAVITY_SIDECAR_CONFIG__ === 'object' && window.__ANTIGRAVITY_SIDECAR_CONFIG__) || null;
+    var rawSearch = (typeof window.__ANTIGRAVITY_SIDECAR_SEARCH__ === 'string' && window.__ANTIGRAVITY_SIDECAR_SEARCH__) || window.location.search || '';
+    var q = new URLSearchParams(rawSearch);
+    var tok = (inj && typeof inj.token === 'string' && inj.token) || q.get('token') || '';
+    var cid = (inj && typeof inj.conversationId === 'string' && inj.conversationId) || q.get('conversationId') || '';
+    if (tok) {
+      sessionStorage.setItem('__mdwp_agy_cfg__', JSON.stringify({
+        token: tok,
+        conversationId: cid,
+        remoteHost: Boolean(inj && inj.remoteHost === true),
+        search: rawSearch,
+      }));
+      sessionStorage.setItem('__mdwp_tok__', tok);
+    } else {
+      var saved = sessionStorage.getItem('__mdwp_agy_cfg__');
+      var cfg = null;
+      if (saved) { try { cfg = JSON.parse(saved); } catch (_) {} }
+      var fallbackTok = (cfg && typeof cfg.token === 'string' && cfg.token) || sessionStorage.getItem('__mdwp_tok__') || '';
+      if (fallbackTok) {
+        if (!window.__ANTIGRAVITY_SIDECAR_CONFIG__ || !window.__ANTIGRAVITY_SIDECAR_CONFIG__.token) {
+          window.__ANTIGRAVITY_SIDECAR_CONFIG__ = Object.assign(
+            {},
+            (typeof window.__ANTIGRAVITY_SIDECAR_CONFIG__ === 'object' && window.__ANTIGRAVITY_SIDECAR_CONFIG__) || {},
+            {
+              token: fallbackTok,
+              conversationId: (cfg && typeof cfg.conversationId === 'string') ? cfg.conversationId : '',
+              remoteHost: Boolean(cfg && cfg.remoteHost === true),
+            },
+          );
+        }
+        if (!window.__ANTIGRAVITY_SIDECAR_SEARCH__ && cfg && typeof cfg.search === 'string' && cfg.search) {
+          window.__ANTIGRAVITY_SIDECAR_SEARCH__ = cfg.search;
+        }
+      }
+    }
+  } catch (_) {}
+})();\n`;
+
 export const AGY_TOKEN_SHIM = `\n;(function(){
   var q = new URLSearchParams(window.__ANTIGRAVITY_SIDECAR_SEARCH__ || window.location.search || '');
   var hostParam = q.get('host');
   if (hostParam) window.__WORD_PREVIEW_HOST__ = hostParam;
   if (!window.__WORD_PREVIEW_TOKEN__) {
     var inj = window.__ANTIGRAVITY_SIDECAR_CONFIG__ || null;
-    window.__WORD_PREVIEW_TOKEN__ = (inj && typeof inj.token === 'string' ? inj.token : '') || q.get('token') || '';
+    var stored = '';
+    try { stored = sessionStorage.getItem('__mdwp_tok__') || ''; } catch (_) {}
+    window.__WORD_PREVIEW_TOKEN__ = (inj && typeof inj.token === 'string' ? inj.token : '') || q.get('token') || stored || '';
   }
 })();\n`;
 
@@ -51,7 +93,7 @@ export function loadPreloadJs(useAgySdk) {
     }
   }
   for (const c of candidates) {
-    try { if (existsSync(c)) return readFileSync(c, 'utf8') + AGY_TOKEN_SHIM; } catch {}
+    try { if (existsSync(c)) return AGY_PRELOAD_BOOTSTRAP + readFileSync(c, 'utf8') + AGY_TOKEN_SHIM; } catch {}
   }
   return UNIVERSAL_PRELOAD;
 }
@@ -77,7 +119,7 @@ export function isAllowedOrigin(req, hasToken) {
   const origin = String(req.headers.origin || '').trim();
   if (!origin) return true;
   if (origin === 'null') return false;
-  if (/^vscode-webview:\/\//i.test(origin) || /^sidecar:\/\//i.test(origin)) return true;
+  if (/^vscode-webview:\/\//i.test(origin) || /^sidecar:\/\//i.test(origin) || (hasToken && /^plugin:\/\//i.test(origin))) return true;
   try {
     const u = new URL(origin);
     if (isLoopbackHostName(u.hostname)) return true;
