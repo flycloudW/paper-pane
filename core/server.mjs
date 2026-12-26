@@ -1,9 +1,10 @@
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { homedir } from 'node:os';
 import { basename, delimiter, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   AGENT_MODEL_ID_RE, discoverAgentModels, discoverCodexWorkspaceRoots, loadAgentModelConfig,
   mutateCustomAgentModel, selectAgentModel,
@@ -11,9 +12,10 @@ import {
 import { computeBlockAnchor, listBlockTags, normalizeBlockRaw, upsertBlockTag } from './lib/block-tags.mjs';
 import { clearBookmark, getBookmark, setBookmark } from './lib/bookmarks.mjs';
 import { createBridge, extractMarkdownImageRefs, resolveResourceCandidate } from './lib/bridge.mjs';
-import { CORE_DIR, PUBLIC_DIR, atomicWriteFileSync, isEntrypoint, normalizeConnectHost } from './lib/env.mjs';
+import { CORE_DIR, ENGINE_DIR, PUBLIC_DIR, atomicWriteFileSync, isEntrypoint, normalizeConnectHost } from './lib/env.mjs';
 import { assertDocPath, assertTextPath, cleanAssetRelPath, isDocxPath, listFigureTags, resolveFigureAbs, upsertFigureTag } from './lib/figure-tags.mjs';
 import { createHistoryStore, saveHistorySettingsToState } from './lib/history.mjs';
+import { HOT_RELOAD_EXIT_CODE, listBackendWatchFiles, startBackendWatcher } from './lib/hot-reload.mjs';
 import {
   appendProposalFeedback, cleanupStaleTagsForDocument, cleanupSupersededTags,
   cleanupTagAfterProposalRemoved, clearStaleProposals, collectLiveDocxSignatures,
@@ -48,16 +50,32 @@ const ASSET_MIME = {
 };
 const IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg', '.bmp']);
 const WATCHED_UI_FILES = ['index.html', 'styles.css', 'onboarding.css', 'onboarding.js', 'outline-rail.css', 'outline-rail.js', 'tex-parser.js', 'wysiwyg-block.js', 'paper-editor.js', 'image-lightbox.js', 'history-panel.js', 'review-queue.js', 'format-checker.js', 'app.js'].map((f) => join(PUBLIC_DIR, f));
+const WATCHED_ENGINE_FILES = ['docx_bridge.py', 'format_builder.py', 'latex_template.py', 'render_word.py'].map((f) => join(ENGINE_DIR, f));
+const WATCHED_ASSET_FILES = [...WATCHED_UI_FILES, ...WATCHED_ENGINE_FILES];
 
 function sha1Hex(data) {
   return createHash('sha1').update(data).digest('hex');
 }
 
 function computeUiAssetVersion() {
-  const s = WATCHED_UI_FILES.map((p) => {
+  const s = WATCHED_ASSET_FILES.map((p) => {
     try { const st = statSync(p); return `${Math.round(st.mtimeMs)}:${st.size}`; } catch { return '0:0'; }
   }).join('|');
   return sha1Hex(s).slice(0, 12);
+}
+
+const REQUIRED_ASSET_FILES = WATCHED_ASSET_FILES.filter((p) => existsSync(p));
+
+function areWatchedAssetsNonEmpty() {
+  for (const p of REQUIRED_ASSET_FILES) {
+    try {
+      const st = statSync(p);
+      if (st.size <= 0) return false;
+    } catch {
+      return false;
+    }
+  }
+  return true;
 }
 
 function computeTagsStamp(figFile, blkFile, propFile = '', bmkFile = '') {
@@ -82,7 +100,10 @@ function computeAssetsStamp(mdPath, mdText) {
 const UNIVERSAL_PRELOAD = `(function(){
   var q = new URLSearchParams(window.location.search || '');
   var inj = window.__ANTIGRAVITY_SIDECAR_CONFIG__ || null;
-  var tok = (inj && typeof inj.token === 'string' ? inj.token : null) || q.get('token') || '';
+  var storedTok = '';
+  try { storedTok = sessionStorage.getItem('__mdwp_tok__') || ''; } catch (_) {}
+  var tok = (inj && typeof inj.token === 'string' ? inj.token : null) || q.get('token') || storedTok || '';
+  if (tok) { try { sessionStorage.setItem('__mdwp_tok__', tok); } catch (_) {} }
   window.__WORD_PREVIEW_TOKEN__ = tok;
   window.__WORD_PREVIEW_HOST__ = q.get('host') || (inj ? 'agy' : 'standalone');
   if (q.has('token') && window.history && typeof window.history.replaceState === 'function') {
@@ -178,6 +199,7 @@ export function parseCliArgs(argv = process.argv.slice(2)) {
     else if (a === '--python') opts.python = next();
     else if (a === '--backend') opts.renderBackend = next();
     else if (a === '--no-registry') opts.registerRuntime = false;
+    else if (a === '--retry-bind') opts.retryBind = true;
     else if (!a.startsWith('-') && !opts.file && /\.(md|markdown|tex|txt|docx)$/i.test(a)) opts.file = a;
   }
   return opts;
@@ -355,6 +377,42 @@ export async function startServer(options = {}) {
     }
   }, 25000);
   keepalive.unref();
+
+  function notifyRestarting(reason = 'hot-reload') {
+    broadcast('server-restarting', { bootId, reason });
+  }
+  let assetWatcher = null;
+  if (options.watchAssets !== false) {
+    let lastAssetVer = computeUiAssetVersion();
+    let pendingAssetVer = '';
+    let assetStable = 0;
+    const watchMs = Math.max(100, Number.parseInt(String(options.assetWatchIntervalMs || 1200), 10) || 1200);
+    assetWatcher = setInterval(() => {
+      const cur = computeUiAssetVersion();
+      if (cur === lastAssetVer) {
+        pendingAssetVer = '';
+        assetStable = 0;
+        return;
+      }
+      if (!areWatchedAssetsNonEmpty()) {
+        pendingAssetVer = cur;
+        assetStable = 0;
+        return;
+      }
+      if (cur !== pendingAssetVer) {
+        pendingAssetVer = cur;
+        assetStable = 1;
+        return;
+      }
+      if (++assetStable >= 2) {
+        lastAssetVer = cur;
+        pendingAssetVer = '';
+        assetStable = 0;
+        broadcast('asset-update', { bootId, assetVersion: cur });
+      }
+    }, watchMs);
+    assetWatcher.unref();
+  }
 
   const currentTagsStamp = () => computeTagsStamp(
     bridge.paths.figureTagsPath,
@@ -620,7 +678,7 @@ export async function startServer(options = {}) {
         'Cache-Control': 'no-cache, no-transform',
         Connection: 'keep-alive',
       });
-      res.write(`event: hello\ndata: ${JSON.stringify({ bootId, mode })}\n\n`);
+      res.write(`event: hello\ndata: ${JSON.stringify({ bootId, mode, assetVersion: computeUiAssetVersion() })}\n\n`);
       sseClients.add(res);
       req.on('close', () => sseClients.delete(res));
       return;
@@ -1892,10 +1950,25 @@ export async function startServer(options = {}) {
     }
   });
 
-  await new Promise((resolveP, rejectP) => {
-    server.once('error', rejectP);
-    server.listen(requestedPort, host, resolveP);
-  });
+  const bindDelays = options.retryBind && requestedPort > 0 ? [150, 300, 500, 700] : [];
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await new Promise((resolveP, rejectP) => {
+        const onErr = (err) => { server.off('listening', onListen); rejectP(err); };
+        const onListen = () => { server.off('error', onErr); resolveP(); };
+        server.once('error', onErr);
+        server.once('listening', onListen);
+        server.listen(requestedPort, host);
+      });
+      break;
+    } catch (err) {
+      if (err && err.code === 'EADDRINUSE' && attempt < bindDelays.length) {
+        await new Promise((r) => setTimeout(r, bindDelays[attempt]));
+        continue;
+      }
+      throw err;
+    }
+  }
   const addr = server.address();
   const actualPort = typeof addr === 'object' && addr ? addr.port : requestedPort;
   const connectHost = normalizeConnectHost(host);
@@ -1910,27 +1983,91 @@ export async function startServer(options = {}) {
   }
 
   let closed = false;
-  async function close() {
+  async function close({ forceAllConnections = false } = {}) {
     if (closed) return;
     closed = true;
     clearInterval(keepalive);
+    if (assetWatcher) {
+      clearInterval(assetWatcher);
+      assetWatcher = null;
+    }
     for (const r of sseClients) { try { r.end(); } catch {} }
     sseClients.clear();
     if (registerRuntime) clearRuntimeInfo(bridge.paths.runtimePath, process.pid, bootId);
     if (typeof server.closeIdleConnections === 'function') server.closeIdleConnections();
+    if (forceAllConnections && typeof server.closeAllConnections === 'function') {
+      try { server.closeAllConnections(); } catch {}
+    }
     await new Promise((r) => server.close(r));
   }
 
-  return { server, host: connectHost, port: actualPort, url: baseUrl, token: uiToken, bootId, mode, bridge, broadcast, getInFlightSaves: getTotalInFlight, close };
+  return {
+    server, host: connectHost, listenHost: host, port: actualPort, url: baseUrl,
+    token: uiToken, bootId, mode, bridge, broadcast, notifyRestarting,
+    getInFlightSaves: getTotalInFlight, close,
+  };
 }
 
 if (isEntrypoint(import.meta.url)) {
   const cli = parseCliArgs();
+  const selfScript = fileURLToPath(import.meta.url);
   startServer(cli)
     .then((inst) => {
       console.log(`[md-word-preview] listening on ${inst.url} (mode=${inst.mode}, dataDir=${inst.bridge.paths.dataDir})`);
+      let shuttingDown = false;
+      const watcher = startBackendWatcher({
+        files: listBackendWatchFiles(CORE_DIR),
+        getInFlight: inst.getInFlightSaves,
+        enabled: inst.mode !== 'test',
+        onRestart: async () => {
+          if (shuttingDown) return;
+          shuttingDown = true;
+          watcher.stop();
+          const exitCode = inst.mode === 'vscode' ? HOT_RELOAD_EXIT_CODE : 0;
+          const force = setTimeout(() => process.exit(exitCode), 3500);
+          force.unref();
+          inst.notifyRestarting('hot-reload');
+          await new Promise((r) => setTimeout(r, 120));
+          await Promise.race([
+            inst.close({ forceAllConnections: true }).catch(() => {}),
+            new Promise((r) => setTimeout(r, 2000)),
+          ]);
+          if (inst.mode === 'vscode') {
+            process.exit(HOT_RELOAD_EXIT_CODE);
+          }
+          if (inst.mode === 'agy') {
+            process.exit(0);
+          }
+          const respawnArgs = [
+            selfScript,
+            '--host', cli.host || inst.listenHost || inst.host,
+            '--port', String(inst.port),
+            '--mode', inst.mode,
+            '--data-dir', inst.bridge.paths.dataDir,
+            '--token', inst.token,
+            '--retry-bind',
+          ];
+          if (cli.python) respawnArgs.push('--python', cli.python);
+          if (cli.renderBackend) respawnArgs.push('--backend', cli.renderBackend);
+          if (cli.registerRuntime === false) respawnArgs.push('--no-registry');
+          const child = spawn(process.execPath, respawnArgs, {
+            detached: true,
+            stdio: 'ignore',
+            windowsHide: true,
+            env: process.env,
+          });
+          child.unref();
+          process.exit(0);
+        },
+      });
+      const onSignal = () => {
+        if (shuttingDown) return;
+        shuttingDown = true;
+        watcher.stop();
+        inst.close().finally(() => process.exit(0));
+      };
       for (const sig of ['SIGINT', 'SIGTERM']) {
-        process.on(sig, () => inst.close().finally(() => process.exit(0)));
+        process.on(sig, onSignal);
       }
     })
     .catch((err) => {

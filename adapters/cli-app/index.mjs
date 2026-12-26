@@ -4,7 +4,9 @@ import { spawn } from 'node:child_process';
 import { accessSync, constants as fsConstants, existsSync, mkdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { delimiter, join, resolve } from 'node:path';
-import { isEntrypoint, openTargetWithSystem, resolveDataDir, resolveDataPaths } from '../../core/lib/env.mjs';
+import { fileURLToPath } from 'node:url';
+import { CORE_DIR, isEntrypoint, openTargetWithSystem, resolveDataDir, resolveDataPaths } from '../../core/lib/env.mjs';
+import { listBackendWatchFiles, startBackendWatcher } from '../../core/lib/hot-reload.mjs';
 import { callInstanceApi, findActiveInstance } from '../../core/lib/runtime-registry.mjs';
 import { startServer } from '../../core/server.mjs';
 
@@ -16,10 +18,12 @@ export function parseAppArgs(argv = process.argv.slice(2)) {
     if (a === '--port' || a === '-p') opts.port = Number.parseInt(next(), 10);
     else if (a === '--file' || a === '-f') opts.file = next();
     else if (a === '--data-dir') opts.dataDir = next();
+    else if (a === '--token') opts.token = next();
     else if (a === '--width') opts.width = Number.parseInt(next(), 10) || 880;
     else if (a === '--height') opts.height = Number.parseInt(next(), 10) || 980;
     else if (a === '--no-browser') opts.openBrowser = false;
     else if (a === '--new') opts.forceNew = true;
+    else if (a === '--retry-bind') opts.retryBind = true;
     else if (!a.startsWith('-') && !opts.file) opts.file = a;
   }
   return opts;
@@ -139,6 +143,7 @@ export async function runCliApp(opts = {}) {
     dataDir,
     token: opts.token !== undefined ? opts.token : randomBytes(12).toString('hex'),
     mode: 'cli-app',
+    retryBind: Boolean(opts.retryBind),
   });
   const targetUrl = buildAppUrl(inst.url, { token: inst.token, file: absFile });
   const win = opts.openBrowser !== false
@@ -150,11 +155,56 @@ export async function runCliApp(opts = {}) {
 
 if (isEntrypoint(import.meta.url)) {
   const opts = parseAppArgs();
+  const cliScript = fileURLToPath(import.meta.url);
   runCliApp(opts)
     .then((res) => {
       if (res.reused) return;
+      let shuttingDown = false;
+      const watcher = startBackendWatcher({
+        files: listBackendWatchFiles(CORE_DIR, [cliScript]),
+        getInFlight: res.server.getInFlightSaves,
+        enabled: res.server.mode !== 'test',
+        onRestart: async () => {
+          if (shuttingDown) return;
+          shuttingDown = true;
+          watcher.stop();
+          const force = setTimeout(() => process.exit(0), 3500);
+          force.unref();
+          if (typeof res.server.notifyRestarting === 'function') {
+            res.server.notifyRestarting('hot-reload');
+          }
+          await new Promise((r) => setTimeout(r, 120));
+          await Promise.race([
+            res.server.close({ forceAllConnections: true }).catch(() => {}),
+            new Promise((r) => setTimeout(r, 2000)),
+          ]);
+          const respawnArgs = [
+            cliScript,
+            '--no-browser',
+            '--new',
+            '--port', String(res.server.port),
+            '--data-dir', res.server.bridge.paths.dataDir,
+            '--token', res.server.token,
+            '--retry-bind',
+          ];
+          const child = spawn(process.execPath, respawnArgs, {
+            detached: true,
+            stdio: 'ignore',
+            windowsHide: true,
+            env: process.env,
+          });
+          child.unref();
+          process.exit(0);
+        },
+      });
+      const onSignal = () => {
+        if (shuttingDown) return;
+        shuttingDown = true;
+        watcher.stop();
+        res.server.close().finally(() => process.exit(0));
+      };
       for (const sig of ['SIGINT', 'SIGTERM']) {
-        process.on(sig, () => res.server.close().finally(() => process.exit(0)));
+        process.on(sig, onSignal);
       }
     })
     .catch((err) => {

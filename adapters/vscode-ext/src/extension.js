@@ -7,9 +7,16 @@ const crypto = require('node:crypto');
 const os = require('node:os');
 const { spawn, spawnSync } = require('node:child_process');
 
+const HOT_RELOAD_EXIT_CODE = 75;
+
 let coreProc = null;
 let coreInfo = null;
 let coreStartPromise = null;
+let isDeactivating = false;
+let hotRestartTimer = null;
+let lastPreferredPort = 0;
+let lastPreferredToken = '';
+let onCoreRespawnFallback = null;
 
 function resolveCoreServerPath(extensionPath) {
   const candidates = [
@@ -43,16 +50,60 @@ function getConfig() {
   };
 }
 
-async function ensureCoreRunning(extensionPath) {
+function scheduleHotRespawn(extensionPath, prevInfo) {
+  if (isDeactivating || !extensionPath) return;
+  if (hotRestartTimer) {
+    clearTimeout(hotRestartTimer);
+    hotRestartTimer = null;
+  }
+  const prefPort = (prevInfo && prevInfo.port) || lastPreferredPort || 0;
+  const prefToken = (prevInfo && prevInfo.token) || lastPreferredToken || '';
+  hotRestartTimer = setTimeout(async () => {
+    hotRestartTimer = null;
+    if (isDeactivating || (coreProc && !coreProc.killed)) return;
+    const retryDelays = [0, 300, 600];
+    if (prefPort > 0) {
+      for (const delay of retryDelays) {
+        if (delay > 0) await new Promise((r) => setTimeout(r, delay));
+        if (isDeactivating || (coreProc && !coreProc.killed)) return;
+        try {
+          const info = await ensureCoreRunning(extensionPath, { reusePort: prefPort, reuseToken: prefToken });
+          if (info && info.port === prefPort && info.token === prefToken) return;
+          if (info && typeof onCoreRespawnFallback === 'function') {
+            await onCoreRespawnFallback(info).catch(() => {});
+          }
+          return;
+        } catch {}
+      }
+    }
+    if (isDeactivating || (coreProc && !coreProc.killed)) return;
+    try {
+      const fallbackInfo = await ensureCoreRunning(extensionPath, { reusePort: 0, reuseToken: prefToken });
+      if (fallbackInfo && typeof onCoreRespawnFallback === 'function') {
+        await onCoreRespawnFallback(fallbackInfo).catch(() => {});
+      }
+    } catch {}
+  }, 250);
+  if (typeof hotRestartTimer.unref === 'function') hotRestartTimer.unref();
+}
+
+async function ensureCoreRunning(extensionPath, { reusePort = 0, reuseToken = '' } = {}) {
   if (coreInfo && coreProc && !coreProc.killed) return coreInfo;
   if (coreStartPromise) return coreStartPromise;
+  if (hotRestartTimer) {
+    clearTimeout(hotRestartTimer);
+    hotRestartTimer = null;
+  }
 
   const promise = new Promise((resolveP, rejectP) => {
     const serverScript = resolveCoreServerPath(extensionPath);
     const cfg = getConfig();
-    const token = crypto.randomBytes(12).toString('hex');
+    const reqPort = Number.isInteger(reusePort) && reusePort > 0 && reusePort <= 65535 ? reusePort : 0;
+    const token = (typeof reuseToken === 'string' && reuseToken.trim())
+      ? reuseToken.trim()
+      : crypto.randomBytes(12).toString('hex');
     const rt = resolveNodeRuntime();
-    const args = [serverScript, '--host', '127.0.0.1', '--port', '0', '--mode', 'vscode', '--token', token];
+    const args = [serverScript, '--host', '127.0.0.1', '--port', String(reqPort), '--mode', 'vscode', '--token', token];
     if (cfg.dataDir) args.push('--data-dir', cfg.dataDir);
     if (cfg.pythonPath) args.push('--python', cfg.pythonPath);
     if (cfg.renderBackend) args.push('--backend', cfg.renderBackend);
@@ -110,15 +161,23 @@ async function ensureCoreRunning(extensionPath) {
         settled = true;
         clearTimeout(timer);
         const info = { baseUrl: m[1], port: Number.parseInt(m[2], 10), token, dataDir: cfg.dataDir };
-        if (coreProc === child) coreInfo = info;
+        if (coreProc === child) {
+          coreInfo = info;
+          lastPreferredPort = info.port;
+          lastPreferredToken = info.token;
+        }
         resolveP(info);
       }
     });
     child.stderr.on('data', (chunk) => {
       stderrBuf = (stderrBuf + chunk.toString('utf8')).slice(-4096);
     });
-    child.on('exit', () => {
-      if (coreProc === child) {
+    child.on('exit', (code) => {
+      const wasActiveChild = coreProc === child;
+      const prevInfo = (wasActiveChild && coreInfo)
+        ? { ...coreInfo }
+        : (settled ? { port: lastPreferredPort, token: lastPreferredToken } : null);
+      if (wasActiveChild) {
         coreProc = null;
         coreInfo = null;
       }
@@ -127,6 +186,10 @@ async function ensureCoreRunning(extensionPath) {
         settled = true;
         clearTimeout(timer);
         rejectP(new Error(`md-word-preview 核心异常退出: ${stderrBuf.slice(-300)}`));
+        return;
+      }
+      if (wasActiveChild && code === HOT_RELOAD_EXIT_CODE && !isDeactivating) {
+        scheduleHotRespawn(extensionPath, prevInfo);
       }
     });
   });
@@ -327,6 +390,7 @@ class MdWordPreviewViewProvider {
     this.extensionPath = extensionPath;
     this.view = null;
     this.attachedToken = '';
+    this.attachedPort = 0;
     this.msgSubscription = null;
   }
 
@@ -342,6 +406,7 @@ class MdWordPreviewViewProvider {
       if (this.view === webviewView) {
         this.view = null;
         this.attachedToken = '';
+        this.attachedPort = 0;
       }
     });
     await this.renderCurrent();
@@ -353,6 +418,7 @@ class MdWordPreviewViewProvider {
       const info = await ensureCoreRunning(this.extensionPath);
       const activeMd = explicitFile || getActiveMarkdownPath();
       this.attachedToken = info.token;
+      this.attachedPort = info.port;
       this.view.webview.html = await buildWebviewHtml(info, activeMd);
     } catch (err) {
       const msg = escHtmlAttr(err && err.message ? err.message : String(err));
@@ -363,7 +429,7 @@ class MdWordPreviewViewProvider {
   async openFile(filePath) {
     if (!filePath) return;
     const info = await ensureCoreRunning(this.extensionPath);
-    if (this.view && this.attachedToken !== info.token) {
+    if (this.view && (this.attachedToken !== info.token || this.attachedPort !== info.port)) {
       await this.renderCurrent(filePath);
       return;
     }
@@ -375,17 +441,35 @@ class MdWordPreviewViewProvider {
 }
 
 function activate(context) {
+  isDeactivating = false;
   const provider = new MdWordPreviewViewProvider(context.extensionPath);
   let splitPanel = null;
   let splitPanelToken = '';
+  let splitPanelPort = 0;
+
+  onCoreRespawnFallback = async (info) => {
+    const activeMd = getActiveMarkdownPath();
+    if (provider.view) {
+      provider.attachedToken = info.token;
+      provider.attachedPort = info.port;
+      provider.view.webview.html = await buildWebviewHtml(info, activeMd);
+    }
+    if (splitPanel) {
+      splitPanelToken = info.token;
+      splitPanelPort = info.port;
+      splitPanel.webview.html = await buildWebviewHtml(info, activeMd);
+    }
+  };
 
   async function restartCoreAndReloadViews() {
     deactivate();
+    isDeactivating = false;
     const activeMd = getActiveMarkdownPath();
     if (provider.view) await provider.renderCurrent(activeMd);
     if (splitPanel) {
       const info = await ensureCoreRunning(context.extensionPath);
       splitPanelToken = info.token;
+      splitPanelPort = info.port;
       splitPanel.webview.html = await buildWebviewHtml(info, activeMd);
     }
   }
@@ -411,8 +495,9 @@ function activate(context) {
       const mdPath = (resourceUri && resourceUri.fsPath) ? resourceUri.fsPath : getActiveMarkdownPath();
       if (splitPanel) {
         splitPanel.reveal(vscode.ViewColumn.Beside, true);
-        if (splitPanelToken !== info.token) {
+        if (splitPanelToken !== info.token || splitPanelPort !== info.port) {
           splitPanelToken = info.token;
+          splitPanelPort = info.port;
           splitPanel.webview.html = await buildWebviewHtml(info, mdPath);
           return;
         }
@@ -430,12 +515,14 @@ function activate(context) {
       );
       splitPanel = panel;
       splitPanelToken = info.token;
+      splitPanelPort = info.port;
       const panelMsgSub = panel.webview.onDidReceiveMessage((msg) => handleWebviewMessage(panel.webview, msg).catch(() => {}));
       panel.onDidDispose(() => {
         try { panelMsgSub.dispose(); } catch {}
         if (splitPanel === panel) {
           splitPanel = null;
           splitPanelToken = '';
+          splitPanelPort = 0;
         }
       });
       const html = await buildWebviewHtml(info, mdPath);
@@ -461,8 +548,9 @@ function activate(context) {
       if (!info) return;
       if (provider.view) await provider.openFile(mdPath);
       if (splitPanel) {
-        if (splitPanelToken !== info.token) {
+        if (splitPanelToken !== info.token || splitPanelPort !== info.port) {
           splitPanelToken = info.token;
+          splitPanelPort = info.port;
           splitPanel.webview.html = await buildWebviewHtml(info, mdPath);
         } else {
           await notifyCoreOpenFile(mdPath);
@@ -536,12 +624,19 @@ function cleanupStaleRuntime(pid, customDataDir) {
 }
 
 function deactivate() {
+  isDeactivating = true;
+  if (hotRestartTimer) {
+    clearTimeout(hotRestartTimer);
+    hotRestartTimer = null;
+  }
   const pid = coreProc && coreProc.pid;
   const customDir = coreInfo && coreInfo.dataDir;
   const procToKill = coreProc;
   coreProc = null;
   coreInfo = null;
   coreStartPromise = null;
+  lastPreferredPort = 0;
+  lastPreferredToken = '';
   if (procToKill && !procToKill.killed) {
     try { procToKill.kill(); } catch {}
   }

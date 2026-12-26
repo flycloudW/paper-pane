@@ -329,14 +329,20 @@
   }
 
   function toast(msg, isError = false) {
+    let displayMsg = msg;
+    let displayError = Boolean(isError);
+    if (displayError && isInRestartWindow() && /Failed to fetch|NetworkError|Load failed|HTTP 50[234]|ECONN/i.test(String(msg || ''))) {
+      displayMsg = '插件后台正在热更新，稍候自动恢复…';
+      displayError = false;
+    }
     const el = $('toast');
-    el.textContent = msg;
-    el.classList.toggle('error', Boolean(isError));
-    el.title = isError ? '点击关闭提示' : '';
+    el.textContent = displayMsg;
+    el.classList.toggle('error', displayError);
+    el.title = displayError ? '点击关闭提示' : '';
     el.onclick = () => el.classList.add('hidden');
     el.classList.remove('hidden');
     clearTimeout(state.toastTimer);
-    if (!isError) {
+    if (!displayError) {
       state.toastTimer = setTimeout(() => el.classList.add('hidden'), 2600);
     }
   }
@@ -1042,6 +1048,7 @@
       if (state.filePath) outlineRail.refresh();
       else outlineRail.clear();
     }
+    if (pendingPluginReload) scheduleFlushPendingPluginReload(0);
   }
 
   function renderPresetOptions() {
@@ -1191,8 +1198,9 @@
     state.tagsStamp = data.tagsStamp || '';
     state.historyStamp = data.historyStamp || '';
     if (historyPanel && data.historyCount !== undefined) historyPanel.updateBadge(data.historyCount);
-    if (data.bootId) state.bootId = data.bootId;
-    if (data.assetVersion) state.assetVersion = data.assetVersion;
+    if (!state.bootId && data.bootId) state.bootId = data.bootId;
+    if (!state.assetVersion && data.assetVersion) state.assetVersion = data.assetVersion;
+    handleRemoteVersionStamp(data);
     state.dirty = recovered;
     lastSavedContent = data.content || '';
     $('filePathInput').value = data.path;
@@ -1252,6 +1260,7 @@
     }
     } finally {
       if (isSameFilePath(openingFileTarget, p)) openingFileTarget = '';
+      if (pendingPluginReload) scheduleFlushPendingPluginReload(0);
     }
   }
 
@@ -1336,6 +1345,7 @@
         }
         await docxPatchChain.catch(() => {});
       } else if (!silent) toast('Word 改动已实时原子写入原 .docx');
+      if (pendingPluginReload) scheduleFlushPendingPluginReload(0);
       return true;
     }
     clearTimeout(autoSaveTimer);
@@ -1366,6 +1376,7 @@
     if (state.mode !== 'edit') $('mdEditor').value = contentToSave;
     const allowForce = force || (!silent && Date.now() < conflictForceArmedUntil);
     const runSave = async () => {
+      let savedOk = false;
       try {
         let data;
         let finalContent = contentToSave;
@@ -1477,9 +1488,20 @@
         if (inFlightFallbackWarn) toast('AI 调整了文档结构：您的最新输入已保底保存/复制到剪贴板', true);
         else if (mergedExternal) toast('已自动合并 AI 最新更新并保存您的修改');
         else if (!silent) toast('已保存到原文件');
+        savedOk = true;
         return true;
+      } catch (err) {
+        if (isTransientRestartError(err)) {
+          saveShadowDraft(contentToSave);
+          state.dirty = true;
+          scheduleAutoSave(900);
+          if (!silent) toast('插件后台正在热更新，已暂存本地草稿并将自动保存…');
+          return false;
+        }
+        throw err;
       } finally {
         activeSavePromise = null;
+        if (savedOk && pendingPluginReload) scheduleFlushPendingPluginReload(0);
       }
     };
     activeSavePromise = runSave();
@@ -1712,10 +1734,17 @@
           if (paperEditor && preRes.docx) paperEditor.syncFromDocx(preRes.docx, { nextPath: targetPath, preset: getActivePreset() });
           updateMeta();
         }
-        toast(`保存 Word 失败: ${err.message}`, true);
+        if (isTransientRestartError(err)) {
+          toast('插件后台正在热更新，稍候自动恢复后请重试本次修改…');
+        } else {
+          toast(`保存 Word 失败: ${err.message}`, true);
+        }
       }
     } finally {
-      if (!releasedBusy) docxPatchBusy = Math.max(0, docxPatchBusy - 1);
+      if (!releasedBusy) {
+        docxPatchBusy = Math.max(0, docxPatchBusy - 1);
+        if (docxPatchBusy === 0 && pendingPluginReload) scheduleFlushPendingPluginReload(0);
+      }
     }
   }
 
@@ -1755,6 +1784,7 @@
       toast(`套用格式失败: ${err.message}`, true);
     } finally {
       docxPatchBusy = Math.max(0, docxPatchBusy - 1);
+      if (docxPatchBusy === 0 && pendingPluginReload) scheduleFlushPendingPluginReload(0);
     }
   }
 
@@ -1999,9 +2029,163 @@
   let syncingExternal = false;
   let reloadScheduled = false;
   let lastConflictDiskHash = '';
+  let pendingPluginReload = false;
+  let pendingPluginReloadNotified = false;
+  let serverRestartingUntil = 0;
+  let restartProbeTimer = null;
+  let restartProbeInFlight = false;
+  let pluginReloadInFlight = false;
+  let pendingReloadFlushTimer = null;
+  let activeEventSource = null;
+
+  function isInRestartWindow() {
+    return Date.now() < serverRestartingUntil;
+  }
+
+  function isTransientRestartError(err) {
+    if (!isInRestartWindow()) return false;
+    if (!err) return true;
+    const status = typeof err.status === 'number' ? err.status : 0;
+    if (status === 0 || status === 502 || status === 503 || status === 504) return true;
+    return /Failed to fetch|NetworkError|Load failed|ERR_CONNECTION|ECONNREFUSED|ECONNRESET|fetch/i.test(String(err.message || err || ''));
+  }
+
+  function stopRestartProbe() {
+    if (restartProbeTimer) {
+      clearInterval(restartProbeTimer);
+      restartProbeTimer = null;
+    }
+    restartProbeInFlight = false;
+  }
+
+  function startRestartProbe() {
+    stopRestartProbe();
+    const deadline = serverRestartingUntil || (Date.now() + 15000);
+    restartProbeTimer = setInterval(async () => {
+      if (reloadScheduled || Date.now() >= deadline) {
+        stopRestartProbe();
+        return;
+      }
+      if (restartProbeInFlight) return;
+      restartProbeInFlight = true;
+      try {
+        const res = await api('/health');
+        if (res && handleRemoteVersionStamp(res)) stopRestartProbe();
+      } catch {} finally {
+        restartProbeInFlight = false;
+      }
+    }, 600);
+  }
+
+  function isUserActivelyEditing() {
+    const ae = typeof document !== 'undefined' ? document.activeElement : null;
+    const focusedEditable = Boolean(
+      ae && (
+        ae.isContentEditable
+        || ae.tagName === 'TEXTAREA'
+        || (ae.tagName === 'INPUT' && !/^(?:button|checkbox|radio|submit|reset|file)$/i.test(String(ae.type || '')))
+      )
+    );
+    return Boolean(
+      (paperEditor && typeof paperEditor.isEditing === 'function' && paperEditor.isEditing())
+      || (state.mode === 'edit' && state.dirty)
+      || focusedEditable
+      || activeSavePromise
+      || docxPatchBusy > 0
+      || proposalBusy > 0
+      || openingFileTarget
+    );
+  }
+
+  async function triggerSeamlessPluginReload(reasonMsg = '') {
+    if (reloadScheduled || pluginReloadInFlight || isCodexNativeRpc()) return;
+    if (isUserActivelyEditing()) {
+      pendingPluginReload = true;
+      if (!pendingPluginReloadNotified) {
+        pendingPluginReloadNotified = true;
+        toast('检测到插件已热更新：完成当前段编辑后将自动无感刷新');
+      }
+      return;
+    }
+    if (state.filePath && state.dirty && state.docKind !== 'docx') {
+      pluginReloadInFlight = true;
+      let ok = false;
+      try {
+        ok = await saveFile({ silent: true, keepEditing: false }).catch(() => false);
+      } finally {
+        pluginReloadInFlight = false;
+      }
+      if (!ok || reloadScheduled || isUserActivelyEditing()) {
+        pendingPluginReload = true;
+        return;
+      }
+    }
+    stopRestartProbe();
+    clearTimeout(pendingReloadFlushTimer);
+    pendingReloadFlushTimer = null;
+    serverRestartingUntil = 0;
+    savePersistedScroll();
+    reloadScheduled = true;
+    pendingPluginReload = false;
+    pendingPluginReloadNotified = false;
+    toast(reasonMsg || '检测到插件已更新，正在无感刷新…');
+    setTimeout(() => {
+      savePersistedScroll();
+      location.reload();
+    }, 220);
+  }
+
+  function flushPendingPluginReload() {
+    if (!pendingPluginReload || reloadScheduled || isUserActivelyEditing()) return;
+    triggerSeamlessPluginReload('当前编辑已保存，正在无感应用插件更新…');
+  }
+
+  function scheduleFlushPendingPluginReload(delayMs = 0) {
+    if (!pendingPluginReload || reloadScheduled) return;
+    clearTimeout(pendingReloadFlushTimer);
+    pendingReloadFlushTimer = setTimeout(() => {
+      pendingReloadFlushTimer = null;
+      flushPendingPluginReload();
+    }, delayMs);
+  }
+
+  function handleRemoteVersionStamp(st) {
+    if (!st || typeof st !== 'object') return false;
+    const bootChanged = Boolean(state.bootId && st.bootId && st.bootId !== state.bootId);
+    const assetChanged = Boolean(state.assetVersion && st.assetVersion && st.assetVersion !== state.assetVersion);
+    if (!bootChanged && !assetChanged) {
+      if (!state.bootId && st.bootId) state.bootId = st.bootId;
+      if (!state.assetVersion && st.assetVersion) state.assetVersion = st.assetVersion;
+      return false;
+    }
+    if (isCodexNativeRpc()) {
+      if (st.bootId) state.bootId = st.bootId;
+      if (st.assetVersion) state.assetVersion = st.assetVersion;
+      return false;
+    }
+    serverRestartingUntil = 0;
+    stopRestartProbe();
+    triggerSeamlessPluginReload();
+    return true;
+  }
+
+  window.__paperPaneHotReload = Object.freeze({
+    isPending: () => pendingPluginReload,
+    isReloadScheduled: () => reloadScheduled,
+    isEditing: () => isUserActivelyEditing(),
+    isServerRestarting: () => isInRestartWindow(),
+    getVersion: () => ({ bootId: state.bootId, assetVersion: state.assetVersion }),
+    notifyVersionChange: (st) => handleRemoteVersionStamp(st),
+    flush: () => flushPendingPluginReload(),
+  });
 
   async function syncExternalChanges() {
-    if (syncingExternal || reloadScheduled || state.rendering || activeSavePromise || openingFileTarget || docxPatchBusy > 0 || proposalBusy > 0) return;
+    if (syncingExternal || reloadScheduled || state.rendering) return;
+    if (pendingPluginReload && !isUserActivelyEditing()) {
+      flushPendingPluginReload();
+      return;
+    }
+    if (activeSavePromise || openingFileTarget || docxPatchBusy > 0 || proposalBusy > 0) return;
     syncingExternal = true;
     const mySeq = fileSessionSeq;
     const targetPath = state.filePath;
@@ -2009,28 +2193,9 @@
       const st = targetPath
         ? await api(`/api/file/stat?path=${encodeURIComponent(targetPath)}`)
         : await api('/health');
-      if (mySeq !== fileSessionSeq || !isSameFilePath(targetPath, state.filePath)) return;
+      if (mySeq !== fileSessionSeq || (targetPath ? !isSameFilePath(targetPath, state.filePath) : Boolean(state.filePath))) return;
 
-      if ((state.bootId && st.bootId && st.bootId !== state.bootId) ||
-          (state.assetVersion && st.assetVersion && st.assetVersion !== state.assetVersion)) {
-        if (isCodexNativeRpc()) {
-          if (st.bootId) state.bootId = st.bootId;
-          if (st.assetVersion) state.assetVersion = st.assetVersion;
-        } else {
-          if (state.filePath && (state.dirty || (paperEditor && paperEditor.isEditing()))) {
-            const ok = await saveFile({ silent: true, keepEditing: false }).catch(() => false);
-            if (!ok) return;
-          }
-          savePersistedScroll();
-          reloadScheduled = true;
-          toast('检测到侧栏插件已更新，已自动保存并正在刷新…');
-          setTimeout(() => {
-            savePersistedScroll();
-            location.reload();
-          }, 260);
-          return;
-        }
-      }
+      if (handleRemoteVersionStamp(st)) return;
 
       if (!state.filePath || !st.exists) return;
 
@@ -2607,13 +2772,36 @@
       }
     });
     window.addEventListener('pagehide', () => {
+      stopRestartProbe();
+      clearTimeout(pendingReloadFlushTimer);
+      pendingReloadFlushTimer = null;
       savePersistedScroll();
       emergencyFlush();
     });
     window.addEventListener('beforeunload', () => {
+      stopRestartProbe();
+      clearTimeout(pendingReloadFlushTimer);
+      pendingReloadFlushTimer = null;
+      if (activeEventSource) {
+        try { activeEventSource.close(); } catch {}
+        activeEventSource = null;
+      }
       savePersistedScroll();
       emergencyFlush();
     });
+
+    const scheduleFlushOnEditExit = () => {
+      if (pendingPluginReload && !reloadScheduled) {
+        scheduleFlushPendingPluginReload(80);
+      }
+    };
+    document.addEventListener('focusout', scheduleFlushOnEditExit, true);
+    document.addEventListener('click', scheduleFlushOnEditExit, true);
+    document.addEventListener('keydown', (e) => {
+      if (pendingPluginReload && !reloadScheduled && (e.key === 'Escape' || e.key === 'Enter')) {
+        scheduleFlushPendingPluginReload(80);
+      }
+    }, true);
 
     document.addEventListener('keydown', (e) => {
       const inEditable = Boolean(e.target && e.target.closest && e.target.closest('input, textarea, [contenteditable="true"]'));
@@ -2943,14 +3131,12 @@
       return lastHoverZone || 'edit';
     }
 
-    document.addEventListener('dragstart', (e) => {
-      const t = e && e.target;
-      const el = t && t.nodeType === 1 ? t : (t && t.parentElement);
-      if (el && typeof el.closest === 'function' && el.closest('textarea, input, [contenteditable="true"]')) {
-        draggingInsideEditor = true;
-      }
+    document.addEventListener('dragstart', () => {
+      draggingInsideEditor = true;
+      hideOverlay();
     }, true);
-    document.addEventListener('dragend', () => { draggingInsideEditor = false; hideOverlay(); });
+    document.addEventListener('dragend', () => { draggingInsideEditor = false; hideOverlay(); }, true);
+    document.addEventListener('pointerdown', () => { draggingInsideEditor = false; }, true);
     window.addEventListener('blur', hideOverlay);
 
     window.addEventListener('dragenter', (e) => {
@@ -3233,7 +3419,10 @@
   function runSerializedProposalOp(fn) {
     const job = proposalChain.then(async () => {
       proposalBusy++;
-      try { return await fn(); } finally { proposalBusy = Math.max(0, proposalBusy - 1); }
+      try { return await fn(); } finally {
+        proposalBusy = Math.max(0, proposalBusy - 1);
+        if (proposalBusy === 0 && pendingPluginReload) scheduleFlushPendingPluginReload(0);
+      }
     });
     proposalChain = job.catch(() => {});
     return job;
@@ -3765,7 +3954,37 @@
     const qs = tok ? `?token=${encodeURIComponent(tok)}` : '';
     let es = null;
     try {
+      if (activeEventSource) {
+        try { activeEventSource.close(); } catch {}
+        activeEventSource = null;
+      }
       es = new EventSource(`/api/events${qs}`);
+      activeEventSource = es;
+      es.addEventListener('hello', (ev) => {
+        try {
+          const payload = JSON.parse(ev.data || '{}');
+          if (!state.bootId && payload.bootId) state.bootId = payload.bootId;
+          if (!state.assetVersion && payload.assetVersion) state.assetVersion = payload.assetVersion;
+          handleRemoteVersionStamp(payload);
+        } catch {}
+      });
+      es.addEventListener('asset-update', (ev) => {
+        try {
+          const payload = JSON.parse(ev.data || '{}');
+          handleRemoteVersionStamp(payload);
+        } catch {}
+      });
+      es.addEventListener('server-restarting', (ev) => {
+        try {
+          const payload = JSON.parse(ev.data || '{}');
+          if (!state.bootId && payload.bootId) state.bootId = payload.bootId;
+        } catch {}
+        serverRestartingUntil = Date.now() + 15000;
+        if (!pendingPluginReload && !reloadScheduled) {
+          toast('插件后台正在热更新，稍候自动恢复…');
+        }
+        startRestartProbe();
+      });
       es.addEventListener('open-file', (ev) => {
         if (isCodexAppHost() && codexSurface === 'file') return;
         try {
@@ -4258,8 +4477,9 @@
       loadAgentModels({ refresh: false, silent: true }).catch(() => {});
       state.presetId = (boot.state && boot.state.lastPresetId) || (state.presets[0] && state.presets[0].id) || 'cn-thesis';
       state.autoRefresh = boot.state && typeof boot.state.autoRefresh === 'boolean' ? boot.state.autoRefresh : true;
-      state.bootId = boot.bootId || '';
-      state.assetVersion = boot.assetVersion || '';
+      if (!state.bootId && boot.bootId) state.bootId = boot.bootId;
+      if (!state.assetVersion && boot.assetVersion) state.assetVersion = boot.assetVersion;
+      handleRemoteVersionStamp(boot);
       $('chkAutoRefresh').checked = state.autoRefresh;
       syncWordToggleStates();
       renderPresetOptions();

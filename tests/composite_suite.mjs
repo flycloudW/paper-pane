@@ -1,12 +1,13 @@
 #!/usr/bin/env node
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { detectCapabilities, detectPython } from '../core/lib/env.mjs';
 import { loadFigureTags } from '../core/lib/figure-tags.mjs';
+import { HOT_RELOAD_EXIT_CODE, startBackendWatcher } from '../core/lib/hot-reload.mjs';
 import { findActiveInstance } from '../core/lib/runtime-registry.mjs';
 import { startServer } from '../core/server.mjs';
 
@@ -2358,6 +2359,141 @@ async function testDocxBlockMoveLossless(root) {
   console.log('PASS [21] DOCX lossless block move (OMML + bold + bookmark + table + noop + SDT/sectPr/position guards)');
 }
 
+async function testZeroRestartHotReload(root) {
+  assert.equal(HOT_RELOAD_EXIT_CODE, 75);
+  const wDir = join(root, 'hot_watch');
+  mkdirSync(wDir, { recursive: true });
+  const jsF = join(wDir, 'mod.mjs');
+  writeFileSync(jsF, 'export const v = 1;\n', 'utf8');
+  let restarts = 0;
+  const watcher = startBackendWatcher({
+    files: [jsF],
+    intervalMs: 60,
+    stableTicks: 2,
+    onRestart: () => { restarts += 1; },
+  });
+  try {
+    writeFileSync(jsF, 'export const v = (((;\n', 'utf8');
+    await new Promise((r) => setTimeout(r, 260));
+    assert.equal(restarts, 0, 'Broken JS syntax must NOT trigger hot-reload');
+    writeFileSync(jsF, '', 'utf8');
+    await new Promise((r) => setTimeout(r, 260));
+    assert.equal(restarts, 0, '0-byte truncated JS must NOT trigger hot-reload');
+    rmSync(jsF, { force: true });
+    await new Promise((r) => setTimeout(r, 260));
+    assert.equal(restarts, 0, 'Deleted watched JS must NOT trigger hot-reload');
+    writeFileSync(jsF, 'export const v = 2;\n', 'utf8');
+    for (let i = 0; i < 40 && restarts === 0; i++) await new Promise((r) => setTimeout(r, 50));
+    assert.equal(restarts, 1, 'Valid JS edit must trigger hot-reload once');
+  } finally {
+    watcher.stop();
+  }
+
+  const tmpRepo = join(root, 'hot_mcp_repo');
+  const tmpData = join(root, 'hot_mcp_data');
+  mkdirSync(join(tmpRepo, 'core'), { recursive: true });
+  mkdirSync(tmpData, { recursive: true });
+  cpSync(join(REPO, 'mcp'), join(tmpRepo, 'mcp'), { recursive: true });
+  cpSync(join(REPO, 'core', 'lib'), join(tmpRepo, 'core', 'lib'), { recursive: true });
+  const rtPath = join(tmpRepo, 'mcp', 'runtime.mjs');
+  const origRt = readFileSync(rtPath, 'utf8');
+
+  const child = spawn(process.execPath, [join(tmpRepo, 'mcp', 'server.mjs')], {
+    env: { ...process.env, MD_WORD_PREVIEW_DATA_DIR: tmpData, MD_WORD_PREVIEW_MCP_WATCH_MS: '120' },
+    stdio: ['pipe', 'pipe', 'pipe'],
+    windowsHide: true,
+  });
+  const msgs = [];
+  const waiters = [];
+  let lineBuf = '';
+  child.stdout.on('data', (chunk) => {
+    lineBuf += chunk.toString('utf8');
+    let nl;
+    while ((nl = lineBuf.indexOf('\n')) >= 0) {
+      const ln = lineBuf.slice(0, nl).trim();
+      lineBuf = lineBuf.slice(nl + 1);
+      if (!ln) continue;
+      const obj = JSON.parse(ln);
+      msgs.push(obj);
+      for (let i = waiters.length - 1; i >= 0; i--) {
+        if (waiters[i].pred(obj)) { const w = waiters.splice(i, 1)[0]; w.res(obj); }
+      }
+    }
+  });
+  const waitMsg = (pred, ms = 8000) => {
+    const hit = msgs.find(pred);
+    if (hit) return Promise.resolve(hit);
+    return new Promise((res, rej) => {
+      const t = setTimeout(() => rej(new Error('MCP hot-reload wait timeout')), ms);
+      waiters.push({ pred, res: (m) => { clearTimeout(t); res(m); } });
+    });
+  };
+  const send = (o) => child.stdin.write(`${JSON.stringify(o)}\n`);
+  try {
+    send({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2024-11-05', capabilities: {} } });
+    const initRes = await waitMsg((m) => m.id === 1);
+    assert.equal(initRes.result?.capabilities?.tools?.listChanged, true);
+
+    send({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} });
+    const l1 = await waitMsg((m) => m.id === 2);
+    assert.ok(Array.isArray(l1.result?.tools) && l1.result.tools.length >= 16);
+
+    writeFileSync(rtPath, `${origRt}\nconst broken = (((;\n`, 'utf8');
+    await new Promise((r) => setTimeout(r, 320));
+    send({ jsonrpc: '2.0', id: 3, method: 'tools/list', params: {} });
+    const lBroken = await waitMsg((m) => m.id === 3);
+    assert.equal(lBroken.result?.tools?.length, l1.result.tools.length);
+
+    writeFileSync(rtPath, origRt.replace('Open a local Markdown (.md) file', '[HOT_RELOAD_OK] Open a local Markdown (.md) file'), 'utf8');
+    await waitMsg((m) => m.method === 'notifications/tools/list_changed', 8000);
+    send({ jsonrpc: '2.0', id: 4, method: 'tools/list', params: {} });
+    const l2 = await waitMsg((m) => m.id === 4);
+    const openTool = l2.result.tools.find((t) => t.name === 'open_in_preview');
+    assert.ok(openTool && openTool.description.includes('[HOT_RELOAD_OK]'), JSON.stringify(openTool));
+  } finally {
+    child.stdin.end();
+  }
+  const exitCode = await new Promise((res) => child.on('close', res));
+  assert.equal(exitCode, 0, `MCP server exited with ${exitCode}`);
+
+  const srv = await startServer({ port: 0, mode: 'standalone', token: 'hot-sse-tok', dataDir: tmpData, registerRuntime: false });
+  const srvPort = srv.port;
+  try {
+    const preloadTxt = await (await fetch(`${srv.url}/preload.js`)).text();
+    assert.ok(preloadTxt.includes('sessionStorage') && preloadTxt.includes('__mdwp_tok__'), 'UNIVERSAL_PRELOAD must persist token across reload');
+    const ctrl = new AbortController();
+    const sseResp = await fetch(`${srv.url}/api/events?token=hot-sse-tok`, { signal: ctrl.signal });
+    assert.equal(sseResp.status, 200);
+    const reader = sseResp.body.getReader();
+    const dec = new TextDecoder();
+    let sseText = '';
+    const readUntil = async (needle) => {
+      const dl = Date.now() + 5000;
+      while (!sseText.includes(needle) && Date.now() < dl) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        sseText += dec.decode(value, { stream: true });
+      }
+      assert.ok(sseText.includes(needle), `Missing SSE ${needle} in: ${sseText}`);
+    };
+    await readUntil('event: hello');
+    assert.ok(sseText.includes('"assetVersion"'), sseText);
+    srv.notifyRestarting('hot-reload');
+    await readUntil('event: server-restarting');
+    ctrl.abort();
+    setTimeout(() => { srv.close({ forceAllConnections: true }).catch(() => {}); }, 120);
+    const srv2 = await startServer({ port: srvPort, mode: 'standalone', token: 'hot-sse-tok', dataDir: tmpData, registerRuntime: false, retryBind: true });
+    try {
+      assert.equal(srv2.port, srvPort);
+    } finally {
+      await srv2.close({ forceAllConnections: true });
+    }
+  } finally {
+    await srv.close({ forceAllConnections: true });
+  }
+  console.log('PASS [22] Zero-restart hot reload (MCP Worker swap + list_changed + syntax guard + hot-reload.mjs + SSE restart/hello)');
+}
+
 async function main() {
   const root = mkdtempSync(join(tmpdir(), 'mdwp-composite-'));
   try {
@@ -2382,6 +2518,7 @@ async function main() {
     await testDocxFormulaEditingAndLatexToOmml(root);
     await testDocxParagraphMergeLossless(root);
     await testDocxBlockMoveLossless(root);
+    await testZeroRestartHotReload(root);
     console.log('ALL_COMPOSITE_SUITE_PASSED!');
   } finally {
     rmSync(root, { recursive: true, force: true });

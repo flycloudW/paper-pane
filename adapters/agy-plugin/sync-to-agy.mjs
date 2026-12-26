@@ -1,9 +1,10 @@
 #!/usr/bin/env node
-import { copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { resolveDataDir } from '../../core/lib/env.mjs';
+import { resolveDataDir, resolveDataPaths } from '../../core/lib/env.mjs';
+import { findActiveInstance } from '../../core/lib/runtime-registry.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(__dirname, '..', '..');
@@ -12,6 +13,7 @@ const MCP_SRC = join(REPO_ROOT, 'mcp');
 const TARGET_PLUGIN = join(homedir(), '.gemini', 'config', 'plugins', 'md-word-preview');
 const DATA_DIR = resolveDataDir();
 const APPLY = process.argv.includes('--apply');
+const NO_WAIT = process.argv.includes('--no-wait');
 const SKIP = new Set(['__pycache__', 'cache', 'history', 'staged_assets', 'node_modules', '.git', 'state.json', 'figure-tags.json', 'block-tags.json', 'bookmarks.json', 'proposals.json', 'runtime.json']);
 
 function makeFilter(baseDir) {
@@ -21,6 +23,51 @@ function makeFilter(baseDir) {
     const parts = rel.split(/[\\/]/);
     return !parts.some((p) => SKIP.has(p)) && !src.endsWith('.pyc') && !src.endsWith('.lock') && !src.endsWith('.tmp');
   };
+}
+
+function copyFileIfChanged(src, dst) {
+  mkdirSync(dirname(dst), { recursive: true });
+  if (existsSync(dst)) {
+    try {
+      const a = statSync(src);
+      const b = statSync(dst);
+      if (a.size === b.size && Buffer.compare(readFileSync(src), readFileSync(dst)) === 0) {
+        return false;
+      }
+    } catch {}
+  }
+  copyFileSync(src, dst);
+  return true;
+}
+
+function copyTreeIfChanged(src, dst, filter, changedOut = []) {
+  if (!existsSync(src)) return changedOut;
+  if (filter && !filter(src)) return changedOut;
+  const st = statSync(src);
+  if (st.isDirectory()) {
+    mkdirSync(dst, { recursive: true });
+    for (const ent of readdirSync(src, { withFileTypes: true })) {
+      copyTreeIfChanged(join(src, ent.name), join(dst, ent.name), filter, changedOut);
+    }
+  } else if (st.isFile()) {
+    if (copyFileIfChanged(src, dst)) changedOut.push(resolve(dst));
+  }
+  return changedOut;
+}
+
+async function probeHealthOnce(baseUrl, timeoutMs = 1000) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const resp = await fetch(`${baseUrl}/health`, { signal: ctrl.signal });
+    if (!resp.ok) return null;
+    const data = await resp.json().catch(() => null);
+    return data && data.ok === true ? data : null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 function mergeTagJsonFiles(src, dst) {
@@ -88,6 +135,12 @@ if (!APPLY) {
   process.exit(0);
 }
 
+const { runtimePath } = resolveDataPaths(DATA_DIR);
+const prevInst = await findActiveInstance(runtimePath, 1500, (i) => i && i.mode === 'agy').catch(() => null);
+const prevBootId = prevInst ? String(prevInst.health?.bootId || prevInst.bootId || '') : '';
+const prevAssetVersion = prevInst ? String(prevInst.health?.assetVersion || '') : '';
+const prevUrl = prevInst ? String(prevInst.baseUrl || '') : '';
+
 const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
 if (existsSync(TARGET_PLUGIN)) {
   const backupDir = join(DATA_DIR, 'backups', `agy-plugin-${stamp}`);
@@ -100,22 +153,84 @@ if (existsSync(TARGET_PLUGIN)) {
 mkdirSync(TARGET_PLUGIN, { recursive: true });
 const targetSidecar = join(TARGET_PLUGIN, 'sidecars', 'word-preview');
 mkdirSync(targetSidecar, { recursive: true });
-cpSync(CORE_SRC, join(targetSidecar, 'core'), { recursive: true, force: true, filter: makeFilter(CORE_SRC) });
-cpSync(MCP_SRC, join(targetSidecar, 'mcp'), { recursive: true, force: true, filter: makeFilter(MCP_SRC) });
+const changedFiles = [];
+copyTreeIfChanged(CORE_SRC, join(targetSidecar, 'core'), makeFilter(CORE_SRC), changedFiles);
+copyTreeIfChanged(MCP_SRC, join(targetSidecar, 'mcp'), makeFilter(MCP_SRC), changedFiles);
 for (const rel of ['plugin.json', 'assets', 'skills', 'sidecars']) {
-  cpSync(join(__dirname, rel), join(TARGET_PLUGIN, rel), { recursive: true, force: true, filter: makeFilter(__dirname) });
+  copyTreeIfChanged(join(__dirname, rel), join(TARGET_PLUGIN, rel), makeFilter(__dirname), changedFiles);
 }
 for (const rel of ['mcp_config.json', 'rules']) {
   if (existsSync(join(__dirname, rel))) {
-    cpSync(join(__dirname, rel), join(TARGET_PLUGIN, rel), { recursive: true, force: true, filter: makeFilter(__dirname) });
+    copyTreeIfChanged(join(__dirname, rel), join(TARGET_PLUGIN, rel), makeFilter(__dirname), changedFiles);
   }
 }
 for (const doc of ['LICENSE', 'THIRD_PARTY_NOTICES.md']) {
   const src = join(REPO_ROOT, doc);
-  if (existsSync(src)) copyFileSync(src, join(TARGET_PLUGIN, doc));
+  if (existsSync(src) && copyFileIfChanged(src, join(TARGET_PLUGIN, doc))) {
+    changedFiles.push(resolve(join(TARGET_PLUGIN, doc)));
+  }
 }
 for (const legacy of ['engine', 'lib', 'public', 'presets']) {
   const p = join(targetSidecar, legacy);
   if (existsSync(p)) { try { rmSync(p, { recursive: true, force: true }); } catch {} }
 }
 console.log('[sync-to-agy] Synced thin AGY adapter + shared core + MCP server successfully.');
+
+if (prevInst && prevUrl && !NO_WAIT) {
+  const normCmp = (p) => resolve(p).replace(/\\/g, '/').toLowerCase();
+  const sidecarNorm = normCmp(targetSidecar);
+  const backendChanged = changedFiles.some((p) => {
+    const n = normCmp(p);
+    return n === `${sidecarNorm}/main.mjs`
+      || n === `${sidecarNorm}/core/server.mjs`
+      || (n.startsWith(`${sidecarNorm}/core/lib/`) && n.endsWith('.mjs'));
+  });
+  const assetsChanged = changedFiles.some((p) => {
+    const n = normCmp(p);
+    return n.startsWith(`${sidecarNorm}/core/public/`)
+      || (n.startsWith(`${sidecarNorm}/core/engine/`) && n.endsWith('.py'));
+  });
+
+  if (!backendChanged && !assetsChanged) {
+    const cur = await probeHealthOnce(prevUrl);
+    const curBootId = String(cur?.bootId || prevBootId);
+    const curAssetVersion = String(cur?.assetVersion || '');
+    if (cur && curBootId === prevBootId && (!prevAssetVersion || curAssetVersion === prevAssetVersion)) {
+      console.log(`[sync-to-agy] Live sidecar already up-to-date (bootId ${prevBootId}).`);
+      process.exit(0);
+    }
+  }
+
+  const deadline = Date.now() + 8000;
+  let lastHealth = null;
+  let resolved = false;
+  while (Date.now() < deadline) {
+    const h = await probeHealthOnce(prevUrl);
+    if (h) {
+      lastHealth = h;
+      const curBootId = String(h.bootId || '');
+      const curAssetVersion = String(h.assetVersion || '');
+      if (curBootId && prevBootId && curBootId !== prevBootId) {
+        console.log(`[sync-to-agy] Live sidecar hot-restarted automatically (bootId ${prevBootId} -> ${curBootId}) — ready immediately, no plugin toggle needed!`);
+        resolved = true;
+        break;
+      }
+      if (!backendChanged && curAssetVersion && prevAssetVersion && curAssetVersion !== prevAssetVersion) {
+        console.log(`[sync-to-agy] Live UI/engine assets updated (assetVersion ${prevAssetVersion} -> ${curAssetVersion}) — open sidecar auto-refreshing immediately!`);
+        resolved = true;
+        break;
+      }
+    }
+    await new Promise((r) => setTimeout(r, 400));
+  }
+  if (!resolved) {
+    const curAssetVersion = String(lastHealth?.assetVersion || '');
+    if (!backendChanged && lastHealth && String(lastHealth.bootId || '') === prevBootId && (!prevAssetVersion || curAssetVersion === prevAssetVersion)) {
+      console.log(`[sync-to-agy] Live sidecar already up-to-date (bootId ${prevBootId}).`);
+    } else if (curAssetVersion && prevAssetVersion && curAssetVersion !== prevAssetVersion) {
+      console.log(`[sync-to-agy] Live UI/engine assets updated (assetVersion ${prevAssetVersion} -> ${curAssetVersion}) — open sidecar auto-refreshing immediately! (Note: backend bootId stayed ${prevBootId} after 8s; toggle plugin once if backend changes are not yet active.)`);
+    } else {
+      console.log(`[sync-to-agy] Live sidecar at ${prevUrl} did not report a new bootId/assetVersion within 8s (bootId=${prevBootId || 'unknown'}). It may still be restarting, have self-restart disabled, or need a manual plugin reload.`);
+    }
+  }
+}

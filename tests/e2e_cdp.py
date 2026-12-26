@@ -1611,6 +1611,16 @@ def verify_drag_reorder_blocks(cdp, work_dir):
     }})()""")
     wait_for(cdp, "document.getElementById('fileNameLabel').textContent === 'drag_reorder_test.md' && document.querySelectorAll('.paper-block.paper-type-paragraph .blk-drag-handle').length === 3")
     assert not cdp.eval("Boolean(document.querySelector('.paper-block[draggable=\"true\"]'))"), "Must NOT set draggable=true on .paper-block!"
+    sel_drag = cdp.eval("""(() => {
+      const p = document.querySelector('.paper-block.paper-type-paragraph .paper-p');
+      p.dispatchEvent(new Event('dragstart', { bubbles: true, cancelable: true }));
+      window.dispatchEvent(new Event('dragenter', { bubbles: true, cancelable: true }));
+      window.dispatchEvent(new Event('dragover', { bubbles: true, cancelable: true }));
+      const hiddenDuring = document.getElementById('dropOverlay').classList.contains('hidden');
+      p.dispatchEvent(new Event('dragend', { bubbles: true, cancelable: true }));
+      return { hiddenDuring };
+    })()""")
+    assert sel_drag["hiddenDuring"] is True, sel_drag
     md_drag = cdp.eval("""(() => {
       const blks = Array.from(document.querySelectorAll('.paper-block.paper-type-paragraph'));
       const srcH = blks[2].querySelector('.blk-drag-handle');
@@ -1979,6 +1989,53 @@ def verify_a4_visual_pagination(cdp, work_dir):
     print("A4_VISUAL_PAGINATION_E2E_PASSED")
 
 
+def verify_seamless_hot_reload(cdp, work_dir):
+    doc = work_dir / "hot_reload_edit.md"
+    doc.write_text("原始段落用于热更新防打断测试。\n", encoding="utf-8")
+    cdp.eval(f"""(() => {{
+      const bar = document.getElementById('pathInputBar');
+      if (bar.classList.contains('hidden')) document.getElementById('btnTogglePathEdit').click();
+      document.getElementById('filePathInput').value = {json.dumps(str(doc))};
+      document.getElementById('btnOpenPath').click();
+    }})()""")
+    wait_for(cdp, "document.getElementById('fileNameLabel').textContent === 'hot_reload_edit.md' && Boolean(window.__paperPaneHotReload)")
+    cdp.eval("document.querySelector('.paper-block.paper-type-paragraph').dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))")
+    wait_for(cdp, "Boolean(document.querySelector('.be-wysiwyg-surface[contenteditable=\"true\"]'))")
+    cdp.eval("""(() => {
+      const s = document.querySelector('.be-wysiwyg-surface');
+      s.textContent = '原始段落用于热更新防打断测试。（正在输入未保存内容）';
+      s.dispatchEvent(new Event('input', { bubbles: true }));
+      window.__beforeHotReloadToken = 'old_doc_instance';
+      sessionStorage.setItem('__mdwp_tok__', 'tok_reload_survive');
+      window.__paperPaneHotReload.notifyVersionChange({ bootId: 'sim-new-boot', assetVersion: 'sim-new-ver' });
+    })()""")
+    time.sleep(0.35)
+    during = cdp.eval("""(() => ({
+      pending: window.__paperPaneHotReload.isPending(),
+      scheduled: window.__paperPaneHotReload.isReloadScheduled(),
+      stillOpen: Boolean(document.querySelector('.block-editor-box')),
+      taVal: document.querySelector('.block-editor-ta')?.value || '',
+      samePage: window.__beforeHotReloadToken === 'old_doc_instance',
+    }))()""")
+    assert during["pending"] is True and during["scheduled"] is False and during["stillOpen"] is True and during["samePage"] is True and "正在输入未保存内容" in during["taVal"], during
+
+    cdp.eval("document.querySelector('.block-editor-bar [data-act=\"save\"]').click()")
+    t_rl = time.time()
+    reloaded_ok = False
+    while time.time() - t_rl < 12.0:
+        try:
+            if cdp.eval("window.__beforeHotReloadToken === undefined && window.__WORD_PREVIEW_TOKEN__ === 'tok_reload_survive' && document.getElementById('fileNameLabel')?.textContent === 'hot_reload_edit.md' && (document.querySelector('.paper-block.paper-type-paragraph .paper-p')?.textContent || '').includes('正在输入未保存内容')"):
+                reloaded_ok = True
+                break
+        except RuntimeError:
+            pass
+        time.sleep(0.18)
+    assert reloaded_ok, f"Seamless hot-reload did not complete after save! errors={cdp.errors}"
+    cdp.eval("sessionStorage.removeItem('__mdwp_tok__')")
+    assert "正在输入未保存内容" in doc.read_text(encoding="utf-8")
+    print("SEAMLESS_HOT_RELOAD_E2E_PASSED")
+
+
 def main():
     assert SAMPLE_MD.exists(), f"Missing sample fixture: {SAMPLE_MD}"
     assert EDGE_BIN.exists(), f"Missing browser binary: {EDGE_BIN}"
@@ -2013,6 +2070,7 @@ def main():
         verify_drag_reorder_blocks(cdp, work_dir)
         verify_scroll_anchor_stability(cdp, work_dir, base_url)
         verify_a4_visual_pagination(cdp, work_dir)
+        verify_seamless_hot_reload(cdp, work_dir)
         verify_real_word_render(base_url, work_dir)
 
         assert len(cdp.errors) == 0, f"Console/JS errors: {cdp.errors}"

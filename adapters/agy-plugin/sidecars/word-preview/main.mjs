@@ -1,6 +1,4 @@
-import { spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
-import { existsSync, statSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -23,6 +21,9 @@ function findCoreServer() {
 const serverPath = findCoreServer();
 const coreDir = dirname(serverPath);
 const { startServer } = await import(pathToFileURL(serverPath).href);
+const { listBackendWatchFiles, startBackendWatcher } = await import(
+  pathToFileURL(join(coreDir, 'lib', 'hot-reload.mjs')).href,
+);
 
 const port = Number.parseInt(process.env.ANTIGRAVITY_SIDECAR_WEB_PORT || process.env.PORT || '0', 10);
 if (!Number.isInteger(port) || port <= 0 || port > 65535) {
@@ -40,57 +41,28 @@ const inst = await startServer({
 });
 console.log(`[md-word-preview-agy] listening on ${inst.url} (mode=${inst.mode}, dataDir=${inst.bridge.paths.dataDir})`);
 
-const watched = [
-  __filename,
-  serverPath,
-  join(coreDir, 'lib', 'bridge.mjs'),
-  join(coreDir, 'lib', 'figure-tags.mjs'),
-  join(coreDir, 'lib', 'block-tags.mjs'),
-  join(coreDir, 'lib', 'bookmarks.mjs'),
-  join(coreDir, 'lib', 'proposals.mjs'),
-  join(coreDir, 'lib', 'proposal-cli.mjs'),
-  join(coreDir, 'lib', 'history.mjs'),
-  join(coreDir, 'lib', 'env.mjs'),
-  join(coreDir, 'lib', 'runtime-registry.mjs'),
-  join(coreDir, 'lib', 'agent-models.mjs'),
-];
-const stamp = () => createHash('sha1').update(watched.map((f) => {
-  try { const st = statSync(f); return `${Math.round(st.mtimeMs)}:${st.size}`; } catch { return '0:0'; }
-}).join('|')).digest('hex');
-
-function syntaxOk() {
-  for (const f of watched) {
-    if (!existsSync(f)) continue;
-    const r = spawnSync(process.execPath, ['--check', f], { windowsHide: true, timeout: 4000 });
-    if (r.status !== 0) return false;
-  }
-  return true;
-}
-
-function gracefulExit() {
+let exiting = false;
+function gracefulExit({ notifyReason = '' } = {}) {
+  if (exiting) return;
+  exiting = true;
+  watcher.stop();
   const force = setTimeout(() => process.exit(0), 2500);
   force.unref();
-  inst.close().finally(() => process.exit(0));
+  const closeNow = () => inst.close().finally(() => process.exit(0));
+  if (notifyReason && typeof inst.notifyRestarting === 'function') {
+    inst.notifyRestarting(notifyReason);
+    setTimeout(closeNow, 120);
+    return;
+  }
+  closeNow();
 }
 
-const bootStamp = stamp();
-if (process.env.WORD_PREVIEW_NO_SELF_RESTART !== '1') {
-  let pending = '';
-  let stable = 0;
-  const t = setInterval(() => {
-    const cur = stamp();
-    if (cur === bootStamp) { pending = ''; stable = 0; return; }
-    if (cur !== pending) { pending = cur; stable = 1; return; }
-    if (++stable >= 2) {
-      if (inst.getInFlightSaves && inst.getInFlightSaves() > 0) return;
-      if (!syntaxOk()) { pending = ''; stable = 0; return; }
-      clearInterval(t);
-      gracefulExit();
-    }
-  }, 1500);
-  t.unref();
-}
+const watcher = startBackendWatcher({
+  files: listBackendWatchFiles(coreDir, [__filename]),
+  getInFlight: inst.getInFlightSaves,
+  onRestart: () => gracefulExit({ notifyReason: 'hot-reload' }),
+});
 
 for (const sig of ['SIGINT', 'SIGTERM']) {
-  process.on(sig, gracefulExit);
+  process.on(sig, () => gracefulExit());
 }
