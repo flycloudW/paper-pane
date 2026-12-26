@@ -487,6 +487,96 @@
     return lines.join(eol);
   }
 
+  function smartJoinParagraphs(firstRaw, secondRaw, { isTex = false } = {}) {
+    const left = String(firstRaw || '').replace(/[ \t\r\n]+$/, '');
+    const right = String(secondRaw || '').replace(/^[ \t\r\n]+/, '');
+    if (!left) return right;
+    if (!right) return left;
+    const needSpace = (/[A-Za-z0-9]$/.test(left) && /^[A-Za-z0-9]/.test(right))
+      || (isTex && /\\[A-Za-z]+$/.test(left) && /^[A-Za-z]/.test(right));
+    return needSpace ? `${left} ${right}` : `${left}${right}`;
+  }
+
+  function mergeBlocksText(fullText, firstBlk, secondBlk, mergedRaw) {
+    const eol = detectEol(fullText);
+    const lines = String(fullText || '').split(/\r?\n/);
+    const replacement = String(mergedRaw || '').replace(/\r\n/g, '\n').split('\n');
+    lines.splice(firstBlk.startLine, secondBlk.endLine - firstBlk.startLine + 1, ...replacement);
+    return lines.join(eol);
+  }
+
+  function mergeArbitraryParagraphsText(fullText, blocks, keepIdx, absorbIdx, placement, { isTex = false } = {}) {
+    if (!Array.isArray(blocks) || !Number.isInteger(keepIdx) || !Number.isInteger(absorbIdx)) return fullText;
+    if (keepIdx === absorbIdx || keepIdx < 0 || keepIdx >= blocks.length || absorbIdx < 0 || absorbIdx >= blocks.length) {
+      return fullText;
+    }
+    const keepBlk = blocks[keepIdx];
+    const absorbBlk = blocks[absorbIdx];
+    if (!keepBlk || !absorbBlk) return fullText;
+    const mergedRaw = placement === 'prepend'
+      ? smartJoinParagraphs(absorbBlk.raw, keepBlk.raw, { isTex })
+      : smartJoinParagraphs(keepBlk.raw, absorbBlk.raw, { isTex });
+    if (Math.abs(keepIdx - absorbIdx) === 1) {
+      const firstBlk = keepIdx < absorbIdx ? keepBlk : absorbBlk;
+      const secondBlk = keepIdx < absorbIdx ? absorbBlk : keepBlk;
+      return mergeBlocksText(fullText, firstBlk, secondBlk, mergedRaw);
+    }
+    if (absorbIdx > keepIdx) {
+      const removed = deleteBlockText(fullText, absorbBlk);
+      return spliceBlockText(removed, keepBlk, mergedRaw);
+    }
+    const replaced = spliceBlockText(fullText, keepBlk, mergedRaw);
+    return deleteBlockText(replaced, absorbBlk);
+  }
+
+  function moveBlockText(fullText, blocks, fromIdx, targetIdx, position) {
+    if (!Array.isArray(blocks) || !Number.isInteger(fromIdx) || !Number.isInteger(targetIdx)) return fullText;
+    if (fromIdx < 0 || fromIdx >= blocks.length || targetIdx < 0 || targetIdx >= blocks.length) return fullText;
+    if (position !== 'before' && position !== 'after') return fullText;
+    if (
+      fromIdx === targetIdx
+      || (position === 'before' && fromIdx === targetIdx - 1)
+      || (position === 'after' && fromIdx === targetIdx + 1)
+    ) {
+      return fullText;
+    }
+    const eol = detectEol(fullText);
+    const lines = String(fullText || '').split(/\r?\n/);
+    const src = blocks[fromIdx];
+    const tgt = blocks[targetIdx];
+    if (!src || !tgt) return fullText;
+    const movedLines = lines.slice(src.startLine, src.endLine + 1);
+    let delStart = src.startLine;
+    let delEnd = src.endLine;
+    const prevIsBlank = delStart > 0 && !lines[delStart - 1].trim();
+    const nextIsBlank = delEnd + 1 < lines.length && !lines[delEnd + 1].trim();
+    if (prevIsBlank && nextIsBlank) {
+      delEnd++;
+    } else if (delStart === 0 && nextIsBlank) {
+      delEnd++;
+    } else if (delEnd === lines.length - 1 && prevIsBlank) {
+      delStart--;
+    }
+    let insAt = position === 'before' ? tgt.startLine : (tgt.endLine + 1);
+    const delCount = delEnd - delStart + 1;
+    lines.splice(delStart, delCount);
+    if (insAt > delEnd) insAt -= delCount;
+    else if (insAt > delStart) insAt = delStart;
+    if (
+      delStart > 0 && delStart < lines.length
+      && lines[delStart - 1].trim() !== '' && lines[delStart].trim() !== ''
+    ) {
+      lines.splice(delStart, 0, '');
+      if (insAt >= delStart) insAt += 1;
+    }
+    insAt = Math.max(0, Math.min(lines.length, insAt));
+    const toInsert = [...movedLines];
+    if (insAt > 0 && lines[insAt - 1].trim() !== '') toInsert.unshift('');
+    if (insAt < lines.length && lines[insAt].trim() !== '') toInsert.push('');
+    lines.splice(insAt, 0, ...toInsert);
+    return lines.join(eol);
+  }
+
   function escHtml(s) {
     return String(s || '')
       .replace(/&/g, '&amp;')
@@ -1093,8 +1183,9 @@
     '.fig-tag-bar', '.blk-tag-bar', '.fig-tag-banner', '.blk-tag-banner',
     '.fig-tag-ghost', '.fig-tag-editor', '.prop-review-card',
     '.blk-bm-btn', '.bm-ribbon', '.bm-note-editor',
+    '.blk-drag-handle',
     '.block-editor', '.block-editor-box', '.wys-math-pop', '.soft-unlock-bar',
-    '[data-fig-ui="1"]', '[data-blk-ui="1"]', '[data-prop-ui="1"]', '[data-bm-ui="1"]',
+    '[data-fig-ui="1"]', '[data-blk-ui="1"]', '[data-prop-ui="1"]', '[data-bm-ui="1"]', '[data-drag-ui="1"]',
   ].join(', ');
 
   function allocPastedMathToken(extraOmmls, pendingOmmls, existingText) {
@@ -2188,6 +2279,7 @@
     let activeExtraMathmls = {};
     let activeExtraLatexs = {};
     let softUnlockIdx = -1;
+    let dragState = null;
     let pageTops = [0];
     let totalPages = 1;
     let wideMathBlocks = [];
@@ -2692,6 +2784,55 @@
         blockType: migrated.blockType, startLine: migrated.startLine,
         endLine: migrated.endLine, snippet: migrated.snippet,
       }).then((u) => { if (filePath === targetFile && u && typeof u === 'object') { blockTagsByAnchor = u; refreshAllBlockTags(); } }).catch(() => {});
+    }
+
+    function syncMergedBlockTags(firstIdx, secondIdx, nextText) {
+      const firstEntry = lastMatchedBlockMap.get(firstIdx);
+      const secondEntry = lastMatchedBlockMap.get(secondIdx);
+      const targetFile = filePath;
+      if ((!firstEntry && !secondEntry) || !onSaveBlockTag || !targetFile) return;
+      const keepEntry = firstEntry || secondEntry;
+      const dropEntry = (firstEntry && secondEntry && secondEntry.anc !== firstEntry.anc) ? secondEntry : null;
+      const applyResult = (u) => {
+        if (filePath === targetFile && u && typeof u === 'object') {
+          blockTagsByAnchor = u;
+          refreshAllBlockTags();
+        }
+      };
+      let chain = Promise.resolve();
+      if (dropEntry) {
+        delete blockTagsByAnchor[dropEntry.anc];
+        chain = chain
+          .then(() => onSaveBlockTag({ mdPath: targetFile, anchor: dropEntry.anc, status: 'none', note: '' }))
+          .then(applyResult)
+          .catch(() => {});
+      }
+      const nextBlks = parseDocBlocks(nextText, isTexPath(targetFile)).blocks;
+      const nextAncs = computeFileBlockAnchors(nextBlks);
+      const resultIdx = secondIdx < firstIdx ? (firstIdx - 1) : firstIdx;
+      const nb = nextBlks[resultIdx];
+      const nextAnc = nextAncs[resultIdx];
+      if (!nb || !nextAnc || nb.type === 'image') return;
+      if (nextAnc === keepEntry.anc && (nb.startLine + 1) === keepEntry.tag.startLine) return;
+      const migrated = {
+        ...keepEntry.tag,
+        anchor: nextAnc,
+        blockType: nb.type,
+        startLine: nb.startLine + 1,
+        endLine: nb.endLine + 1,
+        snippet: makeBlockSnippet(nb.raw),
+      };
+      delete blockTagsByAnchor[keepEntry.anc];
+      blockTagsByAnchor[nextAnc] = migrated;
+      chain
+        .then(() => onSaveBlockTag({
+          mdPath: targetFile, prevAnchor: keepEntry.anc, anchor: nextAnc,
+          status: migrated.status, note: migrated.note,
+          blockType: migrated.blockType, startLine: migrated.startLine,
+          endLine: migrated.endLine, snippet: migrated.snippet,
+        }))
+        .then(applyResult)
+        .catch(() => {});
     }
 
     function collectUsedExtraAssets(text) {
@@ -3967,7 +4108,22 @@
       return true;
     }
 
+    function isMovableBlock(blk) {
+      if (!blk) return false;
+      if (docKind === 'docx') return blk.type !== 'protected' && !blk.hasSectPr && blk.movable !== false;
+      return blk.type !== 'texmeta';
+    }
+
+    function isMergeableParagraphBlock(b) {
+      return Boolean(
+        b
+        && b.type === 'paragraph'
+        && (docKind !== 'docx' || (b.editable !== false && !isHardLockedDocxBlock(b) && !isSoftLockedDocxBlock(b) && isMovableBlock(b))),
+      );
+    }
+
     function renderAll(changedSet = null, { preserveAnchor = true } = {}) {
+      cleanupDrag();
       const scrollTop = preserveAnchor ? container.scrollTop : 0;
       const vpAnchor = preserveAnchor ? (pendingAnchorLock || captureViewportAnchor()) : null;
       const isDocx = docKind === 'docx';
@@ -4035,6 +4191,16 @@
           ? `${TYPE_LABELS[blk.type] || '对象'} · 🔒 只读保护`
           : (softLocked ? `${TYPE_LABELS[blk.type] || '段落'} · 🔓 双击解锁` : `${TYPE_LABELS[blk.type] || '段落'} · 双击编辑`);
         el.innerHTML = `<span class="block-hover-tag"><span>${hoverLabel}</span>${tagBtnHtml}</span>${renderDocBlockHtml(blk, isTex, -1, eqNums[idx] || 0, isDocx)}`;
+        if (isMovableBlock(blk)) {
+          const handleBtn = document.createElement('button');
+          handleBtn.type = 'button';
+          handleBtn.className = 'blk-drag-handle';
+          handleBtn.setAttribute('data-drag-ui', '1');
+          handleBtn.title = '按住拖动上下调整位置（Esc 取消）';
+          handleBtn.setAttribute('aria-label', '拖动调整段落位置');
+          handleBtn.textContent = '⋮⋮';
+          el.appendChild(handleBtn);
+        }
         const trig = el.querySelector('.blk-tag-btn');
         if (trig) {
           trig.addEventListener('mousedown', (e) => e.stopPropagation());
@@ -4265,8 +4431,8 @@
     const COPY_UI_OVERLAY_SEL = '.prop-review-card, .blk-tag-banner, .fig-tag-banner, .bm-ribbon, .soft-unlock-bar, .fig-tag-editor';
 
     const COPY_UI_STRIP_SEL = [
-      '.block-hover-tag', '[data-blk-ui="1"]', '[data-fig-ui="1"]',
-      '[data-prop-ui="1"]', '[data-bm-ui="1"]', '.bm-ribbon',
+      '.block-hover-tag', '.blk-drag-handle', '[data-blk-ui="1"]', '[data-fig-ui="1"]',
+      '[data-prop-ui="1"]', '[data-bm-ui="1"]', '[data-drag-ui="1"]', '.bm-ribbon',
       '.blk-tag-banner', '.prop-review-card', '.paper-math-tag',
       '.paper-math-spacer', '.docx-lock-badge', '.soft-unlock-bar',
       '[data-visual-only="1"]',
@@ -4415,6 +4581,253 @@
       }
     });
 
+    function isNoopBlockMove(fromIdx, targetIdx, position) {
+      return fromIdx === targetIdx
+        || (position === 'before' && fromIdx === targetIdx - 1)
+        || (position === 'after' && fromIdx === targetIdx + 1);
+    }
+
+    function cleanupDrag() {
+      const d = dragState;
+      if (!d) return;
+      dragState = null;
+      if (d.scrollTimer) clearInterval(d.scrollTimer);
+      if (d.onMove) window.removeEventListener('pointermove', d.onMove, true);
+      if (d.onUp) window.removeEventListener('pointerup', d.onUp, true);
+      if (d.onCancel) window.removeEventListener('pointercancel', d.onCancel, true);
+      if (d.onKeyDown) window.removeEventListener('keydown', d.onKeyDown, true);
+      if (d.onBlur) window.removeEventListener('blur', d.onBlur);
+      if (d.srcEl) d.srcEl.classList.remove('is-dragging-block');
+      if (d.mergeTargetEl) d.mergeTargetEl.classList.remove('is-merge-drop-target');
+      sheetEl.classList.remove('is-block-reordering');
+      if (d.ghostEl && d.ghostEl.parentNode) d.ghostEl.parentNode.removeChild(d.ghostEl);
+      if (d.indicatorEl && d.indicatorEl.parentNode) d.indicatorEl.parentNode.removeChild(d.indicatorEl);
+      if (d.handleEl && d.pointerId !== undefined) {
+        try {
+          if (typeof d.handleEl.releasePointerCapture === 'function') {
+            d.handleEl.releasePointerCapture(d.pointerId);
+          }
+        } catch {}
+      }
+    }
+
+    function findBlockDropTarget(clientY, fromIdx) {
+      const nodes = sheetEl.querySelectorAll('.paper-block[data-idx]');
+      let best = null;
+      let bestDist = Infinity;
+      let bestMidDist = Infinity;
+      const srcMergeable = Number.isInteger(fromIdx) && isMergeableParagraphBlock(blocks[fromIdx]);
+      for (let i = 0; i < nodes.length; i++) {
+        const el = nodes[i];
+        if (el.getAttribute('data-visual-only') === '1') continue;
+        const idx = Number(el.dataset.idx);
+        if (!Number.isInteger(idx) || idx < 0 || idx >= blocks.length) continue;
+        const blk = blocks[idx];
+        if (!blk || (docKind === 'tex' && blk.type === 'texmeta')) continue;
+        const rect = el.getBoundingClientRect();
+        if (rect.height <= 0 || rect.width <= 0) continue;
+        const dist = clientY < rect.top ? (rect.top - clientY) : (clientY > rect.bottom ? (clientY - rect.bottom) : 0);
+        const mid = rect.top + rect.height / 2;
+        const midDist = Math.abs(clientY - mid);
+        if (dist < bestDist || (dist === bestDist && midDist < bestMidDist)) {
+          bestDist = dist;
+          bestMidDist = midDist;
+          const rel = (clientY - rect.top) / Math.max(1, rect.height);
+          const insideY = clientY >= rect.top && clientY <= rect.bottom;
+          const canMerge = insideY && srcMergeable && idx !== fromIdx && isMergeableParagraphBlock(blk);
+          if (canMerge && rel >= 0.28 && rel <= 0.72) {
+            best = {
+              targetIdx: idx, rect, targetEl: el,
+              position: 'merge', placement: fromIdx > idx ? 'append' : 'prepend',
+            };
+          } else {
+            best = { targetIdx: idx, rect, targetEl: el, position: rel < 0.5 ? 'before' : 'after', placement: '' };
+          }
+        }
+      }
+      return best;
+    }
+
+    function performBlockMove(fromIdx, targetIdx, position, placement = '') {
+      const srcBlk = blocks[fromIdx];
+      const tgtBlk = blocks[targetIdx];
+      if (!srcBlk || !tgtBlk) return;
+      if (position === 'merge') {
+        if (fromIdx === targetIdx || !isMergeableParagraphBlock(srcBlk) || !isMergeableParagraphBlock(tgtBlk)) return;
+        const effPlacement = placement === 'prepend' ? 'prepend' : 'append';
+        if (docKind === 'docx') {
+          if (onDocxPatch && Number.isInteger(srcBlk.bodyIndex) && Number.isInteger(tgtBlk.bodyIndex)) {
+            onDocxPatch({
+              op: 'merge_paragraphs',
+              dragMerge: true,
+              placement: effPlacement,
+              bodyIndex: tgtBlk.bodyIndex,
+              mergeBodyIndex: srcBlk.bodyIndex,
+              origRaw: tgtBlk.raw ?? '',
+              origType: tgtBlk.type || '',
+              mergeOrigRaw: srcBlk.raw ?? '',
+            });
+          }
+          return;
+        }
+        const next = mergeArbitraryParagraphsText(fullText, blocks, targetIdx, fromIdx, effPlacement, { isTex: isTexPath(filePath) });
+        if (next !== fullText) {
+          syncMergedBlockTags(targetIdx, fromIdx, next);
+          applyNewText(next, { saveNow: false });
+        }
+        return;
+      }
+      if (isNoopBlockMove(fromIdx, targetIdx, position) || !isMovableBlock(srcBlk)) return;
+      if (docKind === 'docx') {
+        if (onDocxPatch && Number.isInteger(srcBlk.bodyIndex) && Number.isInteger(tgtBlk.bodyIndex)) {
+          onDocxPatch({
+            op: 'move_block',
+            bodyIndex: srcBlk.bodyIndex,
+            targetBodyIndex: tgtBlk.bodyIndex,
+            position,
+            origRaw: srcBlk.raw ?? '',
+            origType: srcBlk.type || '',
+          });
+        }
+        return;
+      }
+      const next = moveBlockText(fullText, blocks, fromIdx, targetIdx, position);
+      if (next !== fullText) applyNewText(next, { saveNow: false });
+    }
+
+    function updateDragTargetAndVisuals(d, clientX, clientY) {
+      d.lastClientX = clientX;
+      d.lastClientY = clientY;
+      if (d.ghostEl) {
+        const gx = Math.min(Math.max(8, clientX + 14), Math.max(8, window.innerWidth - 300));
+        const gy = Math.min(Math.max(8, clientY + 10), Math.max(8, window.innerHeight - 36));
+        d.ghostEl.style.left = `${Math.round(gx)}px`;
+        d.ghostEl.style.top = `${Math.round(gy)}px`;
+      }
+      const hit = findBlockDropTarget(clientY, d.fromIdx);
+      if (hit && hit.position === 'merge') {
+        d.targetIdx = hit.targetIdx;
+        d.position = 'merge';
+        d.placement = hit.placement;
+        if (d.mergeTargetEl !== hit.targetEl) {
+          if (d.mergeTargetEl) d.mergeTargetEl.classList.remove('is-merge-drop-target');
+          d.mergeTargetEl = hit.targetEl || null;
+          if (d.mergeTargetEl) d.mergeTargetEl.classList.add('is-merge-drop-target');
+        }
+        if (d.indicatorEl) d.indicatorEl.style.display = 'none';
+        if (d.ghostEl) {
+          d.ghostEl.classList.add('is-merge-mode');
+          d.ghostEl.textContent = `${hit.placement === 'append' ? '⊕ 松手合并到该段末尾 · ' : '⊕ 松手合并到该段开头 · '}${d.snippet}`;
+        }
+        return;
+      }
+      if (d.mergeTargetEl) {
+        d.mergeTargetEl.classList.remove('is-merge-drop-target');
+        d.mergeTargetEl = null;
+      }
+      d.placement = '';
+      if (d.ghostEl) {
+        d.ghostEl.classList.remove('is-merge-mode');
+        d.ghostEl.textContent = d.baseGhostText;
+      }
+      if (!hit || isNoopBlockMove(d.fromIdx, hit.targetIdx, hit.position)) {
+        d.targetIdx = -1;
+        d.position = '';
+        if (d.indicatorEl) d.indicatorEl.style.display = 'none';
+        return;
+      }
+      d.targetIdx = hit.targetIdx;
+      d.position = hit.position;
+      if (d.indicatorEl) {
+        d.indicatorEl.style.display = '';
+        d.indicatorEl.style.left = `${Math.round(hit.rect.left)}px`;
+        d.indicatorEl.style.width = `${Math.max(24, Math.round(hit.rect.width))}px`;
+        const indTop = hit.position === 'before' ? (hit.rect.top - 2) : (hit.rect.bottom + 1);
+        d.indicatorEl.style.top = `${Math.round(indTop)}px`;
+      }
+    }
+
+    sheetEl.addEventListener('pointerdown', (e) => {
+      const targetEl = toTargetEl(e.target);
+      const handle = targetEl && targetEl.closest ? targetEl.closest('.blk-drag-handle') : null;
+      if (!handle || e.button !== 0 || activeIdx >= 0 || blocks.length < 2) return;
+      const blkEl = handle.closest('.paper-block[data-idx]');
+      if (!blkEl) return;
+      const fromIdx = Number(blkEl.dataset.idx);
+      const srcBlk = blocks[fromIdx];
+      if (!Number.isInteger(fromIdx) || !isMovableBlock(srcBlk)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      cleanupDrag();
+      clearPendingAnchorLock();
+      try { if (typeof handle.setPointerCapture === 'function') handle.setPointerCapture(e.pointerId); } catch {}
+      const snippet = makeBlockSnippet(srcBlk.raw, 28);
+      const d = {
+        fromIdx, srcBlk, srcEl: blkEl, handleEl: handle,
+        pointerId: e.pointerId, startX: e.clientX, startY: e.clientY,
+        lastClientX: e.clientX, lastClientY: e.clientY,
+        active: false, targetIdx: -1, position: '', placement: '',
+        snippet, baseGhostText: `${TYPE_LABELS[srcBlk.type] || '段落'} · ${snippet}`,
+        mergeTargetEl: null, ghostEl: null, indicatorEl: null, scrollTimer: null,
+        onMove: null, onUp: null, onCancel: null, onKeyDown: null, onBlur: null,
+      };
+      const activateDrag = () => {
+        d.active = true;
+        d.srcEl.classList.add('is-dragging-block');
+        sheetEl.classList.add('is-block-reordering');
+        const ghost = document.createElement('div');
+        ghost.className = 'pp-drag-ghost';
+        ghost.setAttribute('data-drag-ui', '1');
+        ghost.textContent = d.baseGhostText;
+        document.body.appendChild(ghost);
+        d.ghostEl = ghost;
+        const ind = document.createElement('div');
+        ind.className = 'pp-drop-indicator';
+        ind.setAttribute('data-drag-ui', '1');
+        ind.style.display = 'none';
+        document.body.appendChild(ind);
+        d.indicatorEl = ind;
+        d.scrollTimer = setInterval(() => {
+          if (!dragState || !dragState.active || !container) return;
+          const cr = container.getBoundingClientRect();
+          let step = 0;
+          if (dragState.lastClientY < cr.top + 48) step = -Math.max(3, Math.round(((cr.top + 48 - dragState.lastClientY) / 48) * 16));
+          else if (dragState.lastClientY > cr.bottom - 48) step = Math.max(3, Math.round(((dragState.lastClientY - (cr.bottom - 48)) / 48) * 16));
+          if (!step) return;
+          const prevTop = container.scrollTop;
+          container.scrollTop = Math.max(0, Math.min(Math.max(0, container.scrollHeight - container.clientHeight), prevTop + step));
+          if (container.scrollTop !== prevTop) updateDragTargetAndVisuals(dragState, dragState.lastClientX, dragState.lastClientY);
+        }, 16);
+      };
+      d.onMove = (ev) => {
+        if (dragState !== d || (ev.pointerId !== undefined && d.pointerId !== undefined && ev.pointerId !== d.pointerId)) return;
+        if (!d.active) {
+          if (Math.hypot(ev.clientX - d.startX, ev.clientY - d.startY) < 4) return;
+          activateDrag();
+        }
+        ev.preventDefault();
+        updateDragTargetAndVisuals(d, ev.clientX, ev.clientY);
+      };
+      d.onUp = (ev) => {
+        if (dragState !== d || (ev.pointerId !== undefined && d.pointerId !== undefined && ev.pointerId !== d.pointerId)) return;
+        const ok = d.active && d.targetIdx >= 0 && (d.position === 'before' || d.position === 'after' || d.position === 'merge');
+        const { fromIdx: f, targetIdx: t, position: p, placement: pl } = d;
+        cleanupDrag();
+        if (ok) performBlockMove(f, t, p, pl);
+      };
+      d.onCancel = () => { if (dragState === d) cleanupDrag(); };
+      d.onKeyDown = (ev) => {
+        if (dragState === d && ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); cleanupDrag(); }
+      };
+      d.onBlur = () => { if (dragState === d) cleanupDrag(); };
+      dragState = d;
+      window.addEventListener('pointermove', d.onMove, true);
+      window.addEventListener('pointerup', d.onUp, true);
+      window.addEventListener('pointercancel', d.onCancel, true);
+      window.addEventListener('keydown', d.onKeyDown, true);
+      window.addEventListener('blur', d.onBlur);
+    });
+
     let mdStartedInEditing = false;
     container.addEventListener('mousedown', (e) => {
       const targetEl = toTargetEl(e.target);
@@ -4501,6 +4914,7 @@
       },
       isDocxMode() { return docKind === 'docx'; },
       clear() {
+        cleanupDrag();
         clearImgCache();
         clearPropBlobs();
         clearPendingAnchorLock();
@@ -4616,5 +5030,7 @@
     };
   }
 
-  window.PaperEditor = { createPaperEditor, parseBlocks, spliceBlockText, renderRichSnippetHtml };
+  window.PaperEditor = {
+    createPaperEditor, parseBlocks, spliceBlockText, moveBlockText, mergeArbitraryParagraphsText, renderRichSnippetHtml,
+  };
 })();

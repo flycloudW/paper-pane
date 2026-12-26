@@ -2150,6 +2150,214 @@ async function testDocxFormulaEditingAndLatexToOmml(root) {
   console.log('PASS [19] DOCX LaTeX->OMML API + in-place ⟦公式k⟧ override + display equation table/para update_math + XXE guard');
 }
 
+async function testDocxParagraphMergeLossless(root) {
+  const py = detectPython();
+  if (!py.ok) {
+    console.log('SKIP [20] Python/lxml unavailable for DOCX paragraph merge test');
+    return;
+  }
+  const workDir = join(root, 'work_docx_merge');
+  const dataDir = join(root, 'data_docx_merge');
+  mkdirSync(workDir, { recursive: true });
+  mkdirSync(dataDir, { recursive: true });
+  const docxPath = join(workDir, 'merge_lossless.docx');
+  const mkPy = [
+    'import sys, zipfile',
+    'W="http://schemas.openxmlformats.org/wordprocessingml/2006/main"; M="http://schemas.openxmlformats.org/officeDocument/2006/math"',
+    'doc = (f\'<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="{W}" xmlns:m="{M}"><w:body>\'',
+    ' \'<w:p><w:bookmarkStart w:id="0" w:name="bk_merge_a"/><w:r><w:t>甲段正文含</w:t></w:r><m:oMath><m:r><m:t>x=1</m:t></m:r></m:oMath><w:r><w:t>结束，</w:t></w:r><w:bookmarkEnd w:id="0"/></w:p>\'',
+    ' \'<w:p/>\'',
+    ' \'<w:p><w:r><w:t>乙段原稿含</w:t></w:r><m:oMath><m:r><m:t>y=2</m:t></m:r></m:oMath><w:r><w:rPr><w:b/></w:rPr><w:t>加粗</w:t></w:r><w:r><w:t>收尾。</w:t></w:r></w:p>\'',
+    ' \'<w:p><w:r><w:t>First word</w:t></w:r></w:p><w:p><w:r><w:t>second word</w:t></w:r></w:p>\'',
+    ' \'<w:p><w:pPr><w:sectPr/></w:pPr><w:r><w:t>分节末尾段落。</w:t></w:r></w:p><w:p><w:r><w:t>校验段落。</w:t></w:r></w:p>\'',
+    ' \'<w:p><w:r><w:t>域段：</w:t></w:r><w:fldSimple w:instr=" PAGE "><w:r><w:t>1</w:t></w:r></w:fldSimple></w:p></w:body></w:document>\')',
+    'with zipfile.ZipFile(sys.argv[1], "w") as z:',
+    ' z.writestr("[Content_Types].xml", \'<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>\')',
+    ' z.writestr("_rels/.rels", \'<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>\')',
+    ' z.writestr("word/document.xml", doc)',
+  ].join('\n');
+  assert.equal(spawnSync(py.command, [...py.prefixArgs, '-c', mkPy, docxPath], { encoding: 'utf8', windowsHide: true }).status, 0);
+
+  const srv = await startServer({ port: 0, dataDir, token: 'merge_tok_20', registerRuntime: false });
+  const hdr = { 'X-Sidecar-Token': srv.token, 'Content-Type': 'application/json' };
+  const patch = (payload) => fetch(`${srv.url}/api/docx/patch`, { method: 'POST', headers: hdr, body: JSON.stringify({ path: docxPath, op: 'merge_paragraphs', ...payload }) });
+  try {
+    const r0 = await (await fetch(`${srv.url}/api/file?path=${encodeURIComponent(docxPath)}`, { headers: hdr })).json();
+    assert.equal(r0.ok && r0.historyCount === 1, true, JSON.stringify(r0));
+    const [bA, bB] = [r0.docx.blocks[0], r0.docx.blocks[1]];
+    assert.equal(bA.bodyIndex === 0 && bB.bodyIndex === 2, true, JSON.stringify(r0.docx.blocks));
+
+    const rAB = await (await patch({
+      baseHash: r0.contentHash, bodyIndex: bA.bodyIndex, mergeBodyIndex: bB.bodyIndex,
+      editedSide: 'second', text: '乙段改写含⟦公式1⟧与<b>加粗</b>收尾。',
+    })).json();
+    assert.equal(rAB.ok, true, JSON.stringify(rAB));
+    assert.ok(rAB.historyCount >= 2, `Merge must record history snapshot: ${rAB.historyCount}`);
+    const mA = rAB.docx.blocks[0];
+    assert.ok(mA.raw.includes('结束，乙段改写含') && !mA.raw.includes('结束， 乙段改写含') && mA.raw.includes('<b>加粗</b>'), mA.raw);
+    assert.equal(mA.inlineMaths.length, 2, JSON.stringify(mA.inlineMaths));
+    assert.ok(mA.inlineMaths[0].latex.includes('x=1') && mA.inlineMaths[1].latex.includes('y=2'), JSON.stringify(mA.inlineMaths));
+    const xmlChk = spawnSync(py.command, [...py.prefixArgs, '-c',
+      'import sys, zipfile; from lxml import etree; W="{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"; M="{http://schemas.openxmlformats.org/officeDocument/2006/math}"; raw=zipfile.ZipFile(sys.argv[1]).read("word/document.xml"); s=raw.decode("utf-8"); r=etree.fromstring(raw); ps=r.findall(f"{W}body/{W}p"); assert len(ps)==6, len(ps); assert "bk_merge_a" in s and len(ps[0].findall(f"{M}oMath"))==2; assert any(run.find(f"{W}rPr/{W}b") is not None and "".join(t.text or "" for t in run.findall(f"{W}t"))=="加粗" for run in ps[0].findall(f"{W}r"))',
+      docxPath,
+    ], { encoding: 'utf8', windowsHide: true });
+    assert.equal(xmlChk.status, 0, xmlChk.stderr || xmlChk.stdout);
+
+    const [bC, bD] = [rAB.docx.blocks[1], rAB.docx.blocks[2]];
+    const rCD = await (await patch({ baseHash: rAB.contentHash, bodyIndex: bC.bodyIndex, mergeBodyIndex: bD.bodyIndex })).json();
+    assert.equal(rCD.ok, true, JSON.stringify(rCD));
+    assert.equal(rCD.docx.blocks[1].raw, 'First word second word');
+
+    const [bCD, bE, bG, bF] = [rCD.docx.blocks[1], rCD.docx.blocks[2], rCD.docx.blocks[3], rCD.docx.blocks[4]];
+    for (const bad of [
+      { bodyIndex: bCD.bodyIndex, mergeBodyIndex: bE.bodyIndex },
+      { bodyIndex: bE.bodyIndex, mergeBodyIndex: bG.bodyIndex },
+      { bodyIndex: bG.bodyIndex, mergeBodyIndex: bF.bodyIndex },
+      { bodyIndex: bCD.bodyIndex, mergeBodyIndex: bG.bodyIndex },
+      { bodyIndex: bCD.bodyIndex, mergeBodyIndex: bCD.bodyIndex },
+      { bodyIndex: bG.bodyIndex, mergeBodyIndex: bCD.bodyIndex },
+      { bodyIndex: bCD.bodyIndex, mergeBodyIndex: bG.bodyIndex, editedSide: 'third' },
+    ]) {
+      const rBad = await patch({ baseHash: rCD.contentHash, ...bad });
+      assert.equal(rBad.status, 400, `Expected 400 for ${JSON.stringify(bad)}, got ${rBad.status}`);
+    }
+    const hList = await (await fetch(`${srv.url}/api/history?path=${encodeURIComponent(docxPath)}`, { headers: hdr })).json();
+    assert.ok(hList.ok && hList.count >= 2, JSON.stringify(hList));
+
+    // Bidirectional drag-to-merge (append across middle para + prepend with pPr/OMML/EN-space + guards)
+    const dragDocx = join(workDir, 'drag_merge.docx');
+    const mkDragPy = [
+      'import sys, zipfile',
+      'W="http://schemas.openxmlformats.org/wordprocessingml/2006/main"; M="http://schemas.openxmlformats.org/officeDocument/2006/math"',
+      'doc = (f\'<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="{W}" xmlns:m="{M}"><w:body>\'',
+      ' \'<w:p><w:r><w:t>首段甲</w:t></w:r><m:oMath><m:r><m:t>p=1</m:t></m:r></m:oMath></w:p>\'',
+      ' \'<w:p><w:r><w:t>中间保留段落。</w:t></w:r></w:p>\'',
+      ' \'<w:p><w:r><w:t>尾段乙</w:t></w:r><m:oMath><m:r><m:t>q=2</m:t></m:r></m:oMath></w:p>\'',
+      ' \'<w:p><w:r><w:t>Prefix </w:t></w:r><m:oMath><m:r><m:t>r=3</m:t></m:r></m:oMath><w:r><w:t> hello</w:t></w:r></w:p>\'',
+      ' \'<w:p/>\'',
+      ' \'<w:p><w:pPr><w:jc w:val="center"/></w:pPr><w:r><w:t>world </w:t></w:r><m:oMath><m:r><m:t>s=4</m:t></m:r></m:oMath></w:p>\'',
+      ' \'<w:p><w:pPr><w:sectPr/></w:pPr><w:r><w:t>分节段</w:t></w:r></w:p>\'',
+      ' \'<w:p><w:r><w:t>域段</w:t></w:r><w:fldSimple w:instr=" PAGE "><w:r><w:t>1</w:t></w:r></w:fldSimple></w:p></w:body></w:document>\')',
+      'with zipfile.ZipFile(sys.argv[1], "w") as z:',
+      ' z.writestr("[Content_Types].xml", \'<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>\')',
+      ' z.writestr("_rels/.rels", \'<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>\')',
+      ' z.writestr("word/document.xml", doc)',
+    ].join('\n');
+    assert.equal(spawnSync(py.command, [...py.prefixArgs, '-c', mkDragPy, dragDocx], { encoding: 'utf8', windowsHide: true }).status, 0);
+    const dPatch = (payload) => fetch(`${srv.url}/api/docx/patch`, { method: 'POST', headers: hdr, body: JSON.stringify({ path: dragDocx, op: 'merge_paragraphs', ...payload }) });
+    const dm0 = await (await fetch(`${srv.url}/api/file?path=${encodeURIComponent(dragDocx)}`, { headers: hdr })).json();
+    assert.equal(dm0.ok && dm0.docx.blocks.length === 7, true, JSON.stringify(dm0));
+
+    const dm1 = await (await dPatch({ baseHash: dm0.contentHash, bodyIndex: 0, mergeBodyIndex: 2, dragMerge: true, placement: 'append' })).json();
+    assert.equal(dm1.ok && dm1.docx.blocks.length === 6, true, JSON.stringify(dm1));
+    assert.ok(dm1.docx.blocks[0].raw.includes('首段甲') && dm1.docx.blocks[0].raw.includes('尾段乙') && dm1.docx.blocks[0].inlineMaths.length === 2);
+    assert.ok(dm1.docx.blocks[0].inlineMaths[0].latex.includes('p=1') && dm1.docx.blocks[0].inlineMaths[1].latex.includes('q=2'));
+    assert.equal(dm1.docx.blocks[1].raw, '中间保留段落。');
+
+    const dm2 = await (await dPatch({ baseHash: dm1.contentHash, bodyIndex: 4, mergeBodyIndex: 2, dragMerge: true, placement: 'prepend' })).json();
+    assert.equal(dm2.ok && dm2.docx.blocks.length === 5, true, JSON.stringify(dm2));
+    assert.ok(dm2.docx.blocks[2].raw.startsWith('Prefix ') && dm2.docx.blocks[2].raw.includes('hello world '), dm2.docx.blocks[2].raw);
+    assert.equal(dm2.docx.blocks[2].inlineMaths.length, 2, JSON.stringify(dm2.docx.blocks[2].inlineMaths));
+    assert.ok(dm2.docx.blocks[2].inlineMaths[0].latex.includes('r=3') && dm2.docx.blocks[2].inlineMaths[1].latex.includes('s=4'));
+    const dmXmlChk = spawnSync(py.command, [...py.prefixArgs, '-c',
+      'import sys, zipfile; from lxml import etree; W="{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"; M="{http://schemas.openxmlformats.org/officeDocument/2006/math}"; r=etree.fromstring(zipfile.ZipFile(sys.argv[1]).read("word/document.xml")); ps=r.findall(f"{W}body/{W}p"); assert len(ps)==5, len(ps); ppr=ps[2].find(f"{W}pPr"); assert ppr is not None and list(ps[2]).index(ppr)==0 and ppr.find(f"{W}jc").get(f"{W}val")=="center" and len(ps[2].findall(f"{M}oMath"))==2',
+      dragDocx,
+    ], { encoding: 'utf8', windowsHide: true });
+    assert.equal(dmXmlChk.status, 0, dmXmlChk.stderr || dmXmlChk.stdout);
+
+    for (const bad of [
+      { bodyIndex: 1, mergeBodyIndex: 3, dragMerge: true, placement: 'append' },
+      { bodyIndex: 3, mergeBodyIndex: 1, dragMerge: true, placement: 'append' },
+      { bodyIndex: 3, mergeBodyIndex: 1, dragMerge: true, placement: 'prepend' },
+      { bodyIndex: 1, mergeBodyIndex: 4, dragMerge: true, placement: 'append' },
+      { bodyIndex: 4, mergeBodyIndex: 1, dragMerge: true, placement: 'prepend' },
+      { bodyIndex: 1.5, mergeBodyIndex: 0, dragMerge: true, placement: 'append' },
+      { bodyIndex: 0, mergeBodyIndex: 1, dragMerge: true, placement: 'invalid' },
+      { bodyIndex: 1, mergeBodyIndex: 1, dragMerge: true, placement: 'append' },
+    ]) {
+      const rBad = await dPatch({ baseHash: dm2.contentHash, ...bad });
+      assert.equal(rBad.status, 400, `Expected 400 for dragMerge ${JSON.stringify(bad)}, got ${rBad.status}`);
+    }
+  } finally {
+    await srv.close();
+  }
+  console.log('PASS [20] DOCX lossless paragraph merge (inline OMML + bold + bookmark + spacer removal + EN joiner + bidirectional dragMerge + guards)');
+}
+
+async function testDocxBlockMoveLossless(root) {
+  const py = detectPython();
+  if (!py.ok) {
+    console.log('SKIP [21] Python/lxml unavailable for DOCX block move test');
+    return;
+  }
+  const workDir = join(root, 'work_docx_move');
+  const dataDir = join(root, 'data_docx_move');
+  mkdirSync(workDir, { recursive: true });
+  mkdirSync(dataDir, { recursive: true });
+  const docxPath = join(workDir, 'move_lossless.docx');
+  const mkPy = [
+    'import sys, zipfile',
+    'W="http://schemas.openxmlformats.org/wordprocessingml/2006/main"; M="http://schemas.openxmlformats.org/officeDocument/2006/math"',
+    'doc = (f\'<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="{W}" xmlns:m="{M}"><w:body>\'',
+    ' \'<w:p><w:bookmarkStart w:id="1" w:name="bm1"/><w:r><w:t>第一段</w:t></w:r><m:oMath><m:r><m:t>u=1</m:t></m:r></m:oMath><w:bookmarkEnd w:id="1"/></w:p>\'',
+    ' \'<w:p><w:r><w:t>第二段</w:t></w:r><w:r><w:rPr><w:b/></w:rPr><w:t>加粗</w:t></w:r><m:oMath><m:r><m:t>v=2</m:t></m:r></m:oMath></w:p>\'',
+    ' \'<w:tbl><w:tr><w:tc><w:p><w:r><w:t>H1</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>H2</w:t></w:r></w:p></w:tc></w:tr><w:tr><w:tc><w:p><w:r><w:t>A1</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>A2</w:t></w:r></w:p></w:tc></w:tr></w:tbl>\'',
+    ' \'<w:sdt><w:sdtContent><w:p><w:r><w:t>保护目录控件</w:t></w:r></w:p></w:sdtContent></w:sdt>\'',
+    ' \'<w:p><w:pPr><w:sectPr/></w:pPr><w:r><w:t>分节末尾段落</w:t></w:r></w:p>\'',
+    ' \'<w:sectPr/></w:body></w:document>\')',
+    'with zipfile.ZipFile(sys.argv[1], "w") as z:',
+    ' z.writestr("[Content_Types].xml", \'<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>\')',
+    ' z.writestr("_rels/.rels", \'<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>\')',
+    ' z.writestr("word/document.xml", doc)',
+  ].join('\n');
+  assert.equal(spawnSync(py.command, [...py.prefixArgs, '-c', mkPy, docxPath], { encoding: 'utf8', windowsHide: true }).status, 0);
+
+  const srv = await startServer({ port: 0, dataDir, token: 'move_tok_21', registerRuntime: false });
+  const hdr = { 'X-Sidecar-Token': srv.token, 'Content-Type': 'application/json' };
+  const move = (payload) => fetch(`${srv.url}/api/docx/patch`, { method: 'POST', headers: hdr, body: JSON.stringify({ path: docxPath, op: 'move_block', ...payload }) });
+  try {
+    const r0 = await (await fetch(`${srv.url}/api/file?path=${encodeURIComponent(docxPath)}`, { headers: hdr })).json();
+    assert.equal(r0.ok && r0.historyCount === 1, true, JSON.stringify(r0));
+    assert.equal(r0.docx.blocks[0].movable === true && r0.docx.blocks[0].hasSectPr === false, true);
+    assert.equal(r0.docx.blocks[2].type === 'table' && r0.docx.blocks[2].movable === true, true);
+    assert.equal(r0.docx.blocks[3].type === 'protected' && r0.docx.blocks[3].movable === false, true);
+    assert.equal(r0.docx.blocks[4].hasSectPr === true && r0.docx.blocks[4].movable === false, true);
+
+    const r1 = await (await move({ baseHash: r0.contentHash, bodyIndex: 1, targetBodyIndex: 0, position: 'before' })).json();
+    assert.equal(r1.ok && r1.historyCount >= 2, true, JSON.stringify(r1));
+    assert.ok(r1.docx.blocks[0].raw.includes('第二段') && r1.docx.blocks[0].raw.includes('<b>加粗</b>') && r1.docx.blocks[0].inlineMaths[0].latex.includes('v=2'));
+    assert.ok(r1.docx.blocks[1].raw.includes('第一段') && r1.docx.blocks[1].inlineMaths[0].latex.includes('u=1'));
+    const xmlChk = spawnSync(py.command, [...py.prefixArgs, '-c',
+      'import sys, zipfile; from lxml import etree; W="{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"; M="{http://schemas.openxmlformats.org/officeDocument/2006/math}"; raw=zipfile.ZipFile(sys.argv[1]).read("word/document.xml"); r=etree.fromstring(raw); ch=list(r.find(f"{W}body")); assert len(ch[0].findall(f"{M}oMath"))==1 and any(run.find(f"{W}rPr/{W}b") is not None for run in ch[0].findall(f"{W}r")); assert len(ch[1].findall(f"{M}oMath"))==1 and ch[1].find(f"{W}bookmarkStart").get(f"{W}name")=="bm1" and ch[1].find(f"{W}bookmarkEnd") is not None',
+      docxPath,
+    ], { encoding: 'utf8', windowsHide: true });
+    assert.equal(xmlChk.status, 0, xmlChk.stderr || xmlChk.stdout);
+
+    const r2 = await (await move({ baseHash: r1.contentHash, bodyIndex: 2, targetBodyIndex: 0, position: 'before' })).json();
+    assert.equal(r2.ok && r2.docx.blocks[0].type === 'table', true, JSON.stringify(r2));
+    assert.deepEqual(r2.docx.blocks[0].rows, [['H1', 'H2'], ['A1', 'A2']]);
+    assert.ok(r2.docx.blocks[1].raw.includes('第二段') && r2.docx.blocks[2].raw.includes('第一段'));
+
+    const rNoop = await (await move({ baseHash: r2.contentHash, bodyIndex: 0, targetBodyIndex: 1, position: 'before' })).json();
+    assert.equal(rNoop.ok && rNoop.noop === true && rNoop.contentHash === r2.contentHash, true, JSON.stringify(rNoop));
+    assert.equal(rNoop.historyCount === r2.historyCount && rNoop.historyStamp === r2.historyStamp, true);
+    assert.equal(rNoop.docx.blocks[0].type, 'table');
+
+    for (const bad of [
+      { bodyIndex: 3, targetBodyIndex: 0, position: 'before' },
+      { bodyIndex: 4, targetBodyIndex: 0, position: 'before' },
+      { bodyIndex: 0, targetBodyIndex: 5, position: 'after' },
+      { bodyIndex: 0, targetBodyIndex: 1, position: 'middle' },
+    ]) {
+      const rBad = await move({ baseHash: r2.contentHash, ...bad });
+      assert.equal(rBad.status, 400, `Expected 400 for ${JSON.stringify(bad)}, got ${rBad.status}`);
+    }
+  } finally {
+    await srv.close();
+  }
+  console.log('PASS [21] DOCX lossless block move (OMML + bold + bookmark + table + noop + SDT/sectPr/position guards)');
+}
+
 async function main() {
   const root = mkdtempSync(join(tmpdir(), 'mdwp-composite-'));
   try {
@@ -2172,6 +2380,8 @@ async function main() {
     await testProposalSupersedeDismissAndClearStale(root);
     await testCodexMcpAppsAndPluginBundle(root);
     await testDocxFormulaEditingAndLatexToOmml(root);
+    await testDocxParagraphMergeLossless(root);
+    await testDocxBlockMoveLossless(root);
     console.log('ALL_COMPOSITE_SUITE_PASSED!');
   } finally {
     rmSync(root, { recursive: true, force: true });

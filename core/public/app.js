@@ -1553,6 +1553,8 @@
           text: req.text, rows: req.rows, role: req.role || '',
           presetId: state.presetId, enforceSpec: state.docxLockSpec,
           forceUnlock: Boolean(req.force),
+          ...(req.op === 'merge_paragraphs' ? { mergeBodyIndex: req.mergeBodyIndex, editedSide: req.editedSide || '', ...(req.dragMerge ? { dragMerge: true, placement: req.placement || 'append' } : {}) } : {}),
+          ...(req.op === 'move_block' ? { targetBodyIndex: req.targetBodyIndex, position: req.position } : {}),
           ...(req.extraOmmls ? { extraOmmls: req.extraOmmls } : {}),
           ...(req.ommlXml ? { ommlXml: req.ommlXml } : {}),
         },
@@ -1580,7 +1582,13 @@
         ? '已删除该块'
         : (req.op === 'insert_after'
           ? '已按当前格式插入新段'
-          : (req.op === 'update_math' ? '已更新 Word 原生公式' : '已无损写回原 .docx'));
+          : (req.op === 'update_math'
+            ? '已更新 Word 原生公式'
+            : (req.op === 'merge_paragraphs'
+              ? '已合并为同一段落（原版本已存入历史记录）'
+              : (req.op === 'move_block'
+                ? '已调整段落顺序（原版本已存入历史记录）'
+                : '已无损写回原 .docx'))));
       toast(req._rebased ? '已自动同步 AI 最新修改并无损保存您的本段编辑' : opLabel);
     } catch (err) {
       if (err.status === 409 && mySeq === fileSessionSeq && isSameFilePath(targetPath, state.filePath)) {
@@ -1609,7 +1617,9 @@
           }
           if (matchedBlk) {
             let rebaseSafe = true;
-            if (req.op === 'update_math') {
+            if (req.op === 'merge_paragraphs' || req.op === 'move_block') {
+              rebaseSafe = false;
+            } else if (req.op === 'update_math') {
               rebaseSafe = typeof req.origOmmlXml === 'string'
                 && req.origOmmlXml.length > 0
                 && matchedBlk.ommlXml === req.origOmmlXml;
@@ -1681,6 +1691,10 @@
             toast('原段落已被 AI 删除或锁定，无法原位重开：您的编辑内容已自动复制到剪贴板', true);
           } else if (updatedCurrent) {
             toast('本段修改已保存，但 AI 同期更新了文档导致插入新段中断，请重新插入', true);
+          } else if (req.op === 'merge_paragraphs') {
+            toast('磁盘 .docx 已被外部更新，已刷新最新内容，请确认后重新合并', true);
+          } else if (req.op === 'move_block') {
+            toast('磁盘 .docx 已被外部更新，已刷新最新内容，请确认后重新拖动调整', true);
           } else {
             toast('检测到 AI 刚更新了同一段落，已刷新为最新文档（原版已自动备份至历史）', true);
           }

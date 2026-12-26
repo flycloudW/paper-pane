@@ -239,7 +239,7 @@ const bundleCache = new Map();
 function computePublicStamp() {
   const files = [
     'index.html', 'styles.css', 'onboarding.css', 'outline-rail.css',
-    'tex-parser.js', 'review-queue.js', 'wysiwyg-block.js', 'paper-editor.js',
+    'tex-parser.js', 'review-queue.js', 'wysiwyg-block.js', 'paper-editor.js', 'image-lightbox.js',
     'history-panel.js', 'onboarding.js', 'outline-rail.js', 'format-checker.js', 'app.js',
   ];
   return files.map((f) => {

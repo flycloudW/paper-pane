@@ -919,6 +919,7 @@ def parse_docx(docx_path: str) -> dict:
                     "type": "protected", "role": "protected",
                     "raw": snippet or "[Word 目录 / 内容控件]",
                     "editable": False,
+                    "movable": False,
                     "softLocked": False,
                     "hardLocked": True,
                     "lockReason": sdt_reason,
@@ -948,6 +949,7 @@ def parse_docx(docx_path: str) -> dict:
                         "ommlXml": _serialize_omml_xml(eq_om),
                         "tag": tag_txt,
                         "editable": False,
+                        "movable": True,
                         "mathEditable": True,
                         "softLocked": False,
                         "hardLocked": True,
@@ -969,6 +971,7 @@ def parse_docx(docx_path: str) -> dict:
                     "bodyIndex": idx, "startLine": idx, "endLine": idx,
                     "type": "table", "role": "table", "raw": pipe, "rows": rows,
                     "editable": not bool(complex_reason),
+                    "movable": True,
                     "softLocked": False,
                     "hardLocked": bool(complex_reason),
                     "lockReason": complex_reason,
@@ -978,6 +981,7 @@ def parse_docx(docx_path: str) -> dict:
                 continue
             if loc != "p":
                 continue
+            has_sect_pr = child.find(f"{W}pPr/{W}sectPr") is not None
 
             omath_para = child.find(f"{M}oMathPara")
             if omath_para is not None:
@@ -990,6 +994,8 @@ def parse_docx(docx_path: str) -> dict:
                     "latex": _omml_to_latex(omath_para),
                     "ommlXml": _serialize_omml_xml(omath_para),
                     "editable": False,
+                    "movable": not has_sect_pr,
+                    "hasSectPr": has_sect_pr,
                     "mathEditable": True,
                     "softLocked": False,
                     "hardLocked": True,
@@ -1011,6 +1017,8 @@ def parse_docx(docx_path: str) -> dict:
                     "raw": f"![{alt}]({rel_src})",
                     "imageRel": rel_src, "imageAlt": alt,
                     "editable": False,
+                    "movable": not has_sect_pr,
+                    "hasSectPr": has_sect_pr,
                     "softLocked": False,
                     "hardLocked": True,
                     "lockReason": img_reason,
@@ -1051,6 +1059,8 @@ def parse_docx(docx_path: str) -> dict:
                 "type": btype, "role": role, "level": lvl, "styleId": style_id,
                 "raw": raw_edit or txt,
                 "editable": lock_kind == "",
+                "movable": not has_sect_pr,
+                "hasSectPr": has_sect_pr,
                 "softLocked": lock_kind == "soft",
                 "hardLocked": lock_kind == "hard",
                 "lockReason": lock_reason,
@@ -2512,6 +2522,36 @@ def _make_new_paragraph(body, ref_idx: int, text: str, role: str, spec: dict, st
     return new_p
 
 
+_SPACER_FORBIDDEN_W = (
+    "drawing", "pict", "object", "sectPr",
+    "bookmarkStart", "bookmarkEnd",
+    "fldChar", "fldSimple", "instrText", "delInstrText",
+    "commentRangeStart", "commentRangeEnd", "commentReference",
+    "footnoteReference", "endnoteReference",
+    "sdt", "ins", "del", "sym", "hyperlink",
+)
+
+
+def _is_pure_empty_spacer_p(el) -> bool:
+    if _local(el.tag) != "p":
+        return False
+    if _p_text(el).strip():
+        return False
+    if el.find(f".//{M}oMath") is not None or el.find(f".//{M}oMathPara") is not None:
+        return False
+    if el.find(f".//{A}graphic") is not None or el.find(f".//{A}blip") is not None:
+        return False
+    if any(el.find(f".//{W}{tag}") is not None for tag in _SPACER_FORBIDDEN_W):
+        return False
+    pb = el.find(f"{W}pPr/{W}pageBreakBefore")
+    if pb is not None and (pb.get(f"{W}val") or "1").lower() not in ("0", "false"):
+        return False
+    for br in el.findall(f".//{W}br"):
+        if (br.get(f"{W}type") or "").lower() in ("page", "column"):
+            return False
+    return True
+
+
 def _replace_omath_in_para(omp, new_om):
     insert_at = None
     for ch in list(omp):
@@ -2525,6 +2565,158 @@ def _replace_omath_in_para(omp, new_om):
         omp.insert(insert_at, new_om)
 
 
+def _needs_ascii_space(raw_left: str, raw_right: str) -> bool:
+    t_left, t_right = raw_left.rstrip(), raw_right.lstrip()
+    return bool(
+        t_left and t_right
+        and not raw_left[-1].isspace() and not raw_right[0].isspace()
+        and t_left[-1].isascii() and t_left[-1].isalnum()
+        and t_right[0].isascii() and t_right[0].isalnum()
+    )
+
+
+def _make_space_run(base_rpr):
+    r = etree.Element(f"{W}r")
+    if base_rpr is not None:
+        r.append(copy.deepcopy(base_rpr))
+    t = etree.SubElement(r, f"{W}t")
+    t.set(f"{{{XML_NS}}}space", "preserve")
+    t.text = " "
+    return r
+
+
+def _drag_merge_docx_paragraphs(
+    body, children: list, keep_idx: int, absorb_idx: int, placement: str, *,
+    rels: dict, style_meta: dict, style_ids: dict, spec, role: str, enforce_spec: bool,
+):
+    if not (0 <= keep_idx < len(children)) or not (0 <= absorb_idx < len(children)) or keep_idx == absorb_idx:
+        raise ValueError(f"无效的拖拽合并段落索引: {keep_idx} <- {absorb_idx}")
+    keep_p, absorb_p = children[keep_idx], children[absorb_idx]
+    if _local(keep_p.tag) != "p" or _local(absorb_p.tag) != "p":
+        raise ValueError("仅支持拖拽合并两个普通 Word 段落")
+    if keep_p.find(f".//{M}oMathPara") is not None or absorb_p.find(f".//{M}oMathPara") is not None:
+        raise ValueError("独立公式段落禁止拖拽合并")
+    if _extract_drawing_info(keep_p, rels) is not None or _extract_drawing_info(absorb_p, rels) is not None:
+        raise ValueError("包含内嵌插图的段落禁止拖拽合并")
+    if _detect_heading_level(keep_p, style_meta) > 0 or _detect_heading_level(absorb_p, style_meta) > 0:
+        raise ValueError("标题段落禁止拖拽合并")
+    if keep_p.find(f"{W}pPr/{W}sectPr") is not None or absorb_p.find(f"{W}pPr/{W}sectPr") is not None:
+        raise ValueError("待合并段落包含页面分节符（控制页眉/页边距），为保护排版禁止合并")
+
+    lock_keep, _ = _classify_p_lock(keep_p, allow_inline_math=True)
+    lock_absorb, _ = _classify_p_lock(absorb_p, allow_inline_math=True)
+    if lock_keep == "hard" or lock_absorb == "hard":
+        raise ValueError("待合并段落包含目录、域代码、脚注或内嵌图形，已强制保护禁止合并")
+    if lock_keep == "soft" or lock_absorb == "soft":
+        raise ValueError("拖拽合并仅支持未锁定的普通可编辑段落（含超链接或特殊内联段落禁止合并）")
+
+    dom_rpr = _select_dominant_rpr(keep_p, parse_inline=True, is_heading=False, style_meta=style_meta)
+    if placement == "append":
+        if _needs_ascii_space(_p_text(keep_p), _p_text(absorb_p)):
+            keep_p.append(_make_space_run(dom_rpr))
+        for ch in list(absorb_p):
+            if _local(ch.tag) != "pPr":
+                keep_p.append(ch)
+    else:
+        ins_nodes = [ch for ch in list(absorb_p) if _local(ch.tag) != "pPr"]
+        if _needs_ascii_space(_p_text(absorb_p), _p_text(keep_p)):
+            ins_nodes.append(_make_space_run(dom_rpr))
+        ppr = keep_p.find(f"{W}pPr")
+        ins_pos = list(keep_p).index(ppr) + 1 if ppr is not None else 0
+        for offset, node in enumerate(ins_nodes):
+            keep_p.insert(ins_pos + offset, node)
+
+    lo, hi = min(keep_idx, absorb_idx), max(keep_idx, absorb_idx)
+    mids = children[lo + 1 : hi]
+    if mids and all(_is_pure_empty_spacer_p(mid) for mid in mids):
+        for mid in mids:
+            body.remove(mid)
+    body.remove(absorb_p)
+    if spec and enforce_spec:
+        _apply_role_spec_to_p(keep_p, role or "paragraph", spec, style_ids)
+
+
+def _merge_docx_paragraphs(
+    body, children: list, first_idx: int, payload: dict, *,
+    rels: dict, style_meta: dict, style_ids: dict,
+    spec, role: str, enforce_spec: bool, force_unlock: bool, extra_ommls: dict,
+):
+    merge_idx_raw = payload.get("mergeBodyIndex", -1)
+    if isinstance(merge_idx_raw, bool) or not isinstance(merge_idx_raw, int):
+        raise ValueError("mergeBodyIndex 必须为整数")
+    second_idx = int(merge_idx_raw)
+    placement = str(payload.get("placement") or "append").strip()
+    if placement not in ("append", "prepend"):
+        raise ValueError(f"无效的合并位置参数 placement: {placement}")
+    if bool(payload.get("dragMerge", False)):
+        _drag_merge_docx_paragraphs(
+            body, children, first_idx, second_idx, placement,
+            rels=rels, style_meta=style_meta, style_ids=style_ids,
+            spec=spec, role=role, enforce_spec=enforce_spec,
+        )
+        return
+    if not (0 <= first_idx < second_idx < len(children)):
+        raise ValueError(f"无效的合并段落索引: {first_idx} -> {second_idx}")
+    first_p, second_p = children[first_idx], children[second_idx]
+    if _local(first_p.tag) != "p" or _local(second_p.tag) != "p":
+        raise ValueError("仅支持合并两个普通 Word 段落")
+    if first_p.find(f".//{M}oMathPara") is not None or second_p.find(f".//{M}oMathPara") is not None:
+        raise ValueError("独立公式段落禁止合并")
+    if _extract_drawing_info(first_p, rels) is not None or _extract_drawing_info(second_p, rels) is not None:
+        raise ValueError("包含内嵌插图的段落禁止合并")
+    if _detect_heading_level(first_p, style_meta) > 0 or _detect_heading_level(second_p, style_meta) > 0:
+        raise ValueError("标题段落禁止合并")
+    if first_p.find(f"{W}pPr/{W}sectPr") is not None or second_p.find(f"{W}pPr/{W}sectPr") is not None:
+        raise ValueError("待合并段落包含页面分节符（控制页眉/页边距），为保护排版禁止合并")
+
+    lock_first, _ = _classify_p_lock(first_p, allow_inline_math=True)
+    lock_second, _ = _classify_p_lock(second_p, allow_inline_math=True)
+    if lock_first == "hard" or lock_second == "hard":
+        raise ValueError("待合并段落包含目录、域代码、脚注或内嵌图形，已强制保护禁止合并")
+    edited_side = str(payload.get("editedSide") or "").strip()
+    if edited_side not in ("", "first", "second"):
+        raise ValueError(f"非法的 editedSide 参数: {edited_side}")
+    if lock_first == "soft" and not (edited_side == "first" and force_unlock):
+        raise ValueError("上一段含超链接或特殊内联，请先解锁后再合并")
+    if lock_second == "soft" and not (edited_side == "second" and force_unlock):
+        raise ValueError("下一段含超链接或特殊内联，请先解锁后再合并")
+
+    mids = children[first_idx + 1 : second_idx]
+    if any(not _is_pure_empty_spacer_p(mid) for mid in mids):
+        raise ValueError("两段之间包含分页、书签、表格或受保护内容，无法直接合并")
+
+    if edited_side == "first" and "text" in payload and payload.get("text") is not None:
+        _replace_p_runs_preserving_props(
+            first_p, str(payload.get("text") or ""), parse_inline=True, is_heading=False,
+            flatten_soft=(lock_first == "soft"), style_meta=style_meta, extra_ommls=extra_ommls,
+        )
+    elif edited_side == "second" and "text" in payload and payload.get("text") is not None:
+        _replace_p_runs_preserving_props(
+            second_p, str(payload.get("text") or ""), parse_inline=True, is_heading=False,
+            flatten_soft=(lock_second == "soft"), style_meta=style_meta, extra_ommls=extra_ommls,
+        )
+
+    raw_t1, raw_t2 = _p_text(first_p), _p_text(second_p)
+    t1, t2 = raw_t1.rstrip(), raw_t2.lstrip()
+    if (
+        t1 and t2 and not raw_t1[-1].isspace() and not raw_t2[0].isspace()
+        and t1[-1].isascii() and t1[-1].isalnum() and t2[0].isascii() and t2[0].isalnum()
+    ):
+        dom_rpr = _select_dominant_rpr(
+            first_p, parse_inline=True, is_heading=False, include_soft=(lock_first == "soft"), style_meta=style_meta
+        )
+        _append_text_run(first_p, " ", dom_rpr)
+
+    for ch in list(second_p):
+        if _local(ch.tag) != "pPr":
+            first_p.append(ch)
+    for mid in mids:
+        body.remove(mid)
+    body.remove(second_p)
+    if spec and (enforce_spec or (edited_side == "first" and role)):
+        _apply_role_spec_to_p(first_p, role or "paragraph", spec, style_ids)
+
+
 def patch_docx(docx_path: str, payload: dict, *, force=None) -> dict:
     abs_path = os.path.abspath(docx_path)
     if not os.path.isfile(abs_path):
@@ -2535,7 +2727,10 @@ def patch_docx(docx_path: str, payload: dict, *, force=None) -> dict:
         return {"ok": False, "conflict": True, "diskHash": disk_hash, "error": "磁盘 .docx 已被外部或 AI 更新"}
 
     op = str(payload.get("op") or "update").strip()
-    body_idx = int(payload.get("bodyIndex", -1))
+    raw_body_idx = payload.get("bodyIndex", -1)
+    if isinstance(raw_body_idx, bool) or not isinstance(raw_body_idx, int):
+        raise ValueError("bodyIndex 必须为整数")
+    body_idx = raw_body_idx
     role = str(payload.get("role") or "").strip()
     spec = payload.get("spec") if isinstance(payload.get("spec"), dict) else None
     enforce_spec = bool(payload.get("enforceSpec", False))
@@ -2547,6 +2742,7 @@ def patch_docx(docx_path: str, payload: dict, *, force=None) -> dict:
     extra_ommls = _parse_extra_ommls(payload.get("extraOmmls"))
 
     with zipfile.ZipFile(abs_path, "r") as zin:
+        rels = _load_rels(zin)
         style_meta = _load_style_meta(zin)
         style_ids = _resolve_style_ids(zin)
         doc_root = _parse_xml_safe(_read_zip_capped(zin, "word/document.xml"))
@@ -2646,6 +2842,42 @@ def patch_docx(docx_path: str, payload: dict, *, force=None) -> dict:
                 parent.insert(idx_in_parent, new_om)
         else:
             raise ValueError("该块不是可原地替换的 Word 原生公式块")
+    elif op == "merge_paragraphs":
+        _merge_docx_paragraphs(
+            body, children, body_idx, payload,
+            rels=rels, style_meta=style_meta, style_ids=style_ids,
+            spec=spec, role=role, enforce_spec=enforce_spec,
+            force_unlock=force_unlock, extra_ommls=extra_ommls,
+        )
+    elif op == "move_block":
+        target_raw = payload.get("targetBodyIndex", -1)
+        if not isinstance(target_raw, int) or isinstance(target_raw, bool):
+            raise ValueError("targetBodyIndex 必须为整数")
+        target_idx = int(target_raw)
+        position = str(payload.get("position") or "before").strip()
+        if position not in ("before", "after"):
+            raise ValueError(f"无效的移动目标位置: {position}")
+        if not (0 <= body_idx < len(children)) or not (0 <= target_idx < len(children)):
+            raise ValueError(f"无效的文档块移动索引: {body_idx} -> {target_idx}")
+        src_el = children[body_idx]
+        tgt_el = children[target_idx]
+        if _local(src_el.tag) in ("sectPr", "sdt"):
+            raise ValueError("受保护的目录或分节符不可拖动调整位置")
+        if _local(src_el.tag) == "p" and src_el.find(f"{W}pPr/{W}sectPr") is not None:
+            raise ValueError("该段落包含页面分节符（控制页眉/页边距），禁止拖动调整位置")
+        if _local(src_el.tag) not in ("p", "tbl"):
+            raise ValueError(f"不支持拖动调整该类型节点位置: {_local(src_el.tag)}")
+        if _local(tgt_el.tag) == "sectPr":
+            raise ValueError("不可将段落移动到文档末尾分节符之后")
+        if (
+            body_idx == target_idx
+            or (position == "before" and body_idx == target_idx - 1)
+            or (position == "after" and body_idx == target_idx + 1)
+        ):
+            return {**parse_docx(abs_path), "noop": True}
+        body.remove(src_el)
+        new_tgt_idx = list(body).index(tgt_el)
+        body.insert(new_tgt_idx if position == "before" else new_tgt_idx + 1, src_el)
     else:
         raise ValueError(f"未知操作类型: {op}")
 
@@ -2983,7 +3215,7 @@ if __name__ == "__main__":
     except PermissionError as exc:
         print(json.dumps({"ok": False, "locked": True, "error": str(exc)}, ensure_ascii=False))
         sys.exit(2)
-    except ValueError as exc:
+    except (ValueError, IndexError) as exc:
         print(json.dumps({"ok": False, "statusCode": 400, "error": str(exc)}, ensure_ascii=False))
         sys.exit(1)
     except Exception as exc:

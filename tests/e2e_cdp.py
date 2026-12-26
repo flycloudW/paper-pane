@@ -14,6 +14,7 @@ import tempfile
 import time
 import urllib.parse
 import urllib.request
+import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
 
@@ -1556,6 +1557,193 @@ def verify_wysiwyg_and_bookmark_layout(cdp, work_dir):
     print("WYSIWYG_AND_BOOKMARK_LAYOUT_E2E_PASSED")
 
 
+def verify_image_lightbox(cdp, work_dir):
+    # Academic Image Lightbox: click figure -> zoom/rotate/1:1/fit -> screenshot -> Esc close
+    cdp.eval(f"""(() => {{
+      const bar = document.getElementById('pathInputBar');
+      if (bar.classList.contains('hidden')) document.getElementById('btnTogglePathEdit').click();
+      document.getElementById('filePathInput').value = {json.dumps(str(SAMPLE_MD))};
+      document.getElementById('btnOpenPath').click();
+    }})()""")
+    wait_for(cdp, "document.getElementById('fileNameLabel').textContent === 'sample_thesis.md' && Boolean(document.querySelector('.paper-img')) && document.querySelector('.paper-img').naturalWidth > 0")
+    cdp.eval("document.querySelector('.paper-img').click()")
+    wait_for(cdp, "Boolean(document.getElementById('ppImageLightbox')) && !document.getElementById('ppImageLightbox').classList.contains('hidden') && Boolean(document.querySelector('.pp-lb-img')?.naturalWidth > 0)")
+    z0 = cdp.eval("document.querySelector('.pp-lb-zoom-label')?.textContent || ''")
+    cdp.eval("document.querySelector('#ppImageLightbox [data-act=\"zoom-in\"]').click()")
+    wait_for(cdp, f"(document.querySelector('.pp-lb-zoom-label')?.textContent || '') !== {json.dumps(z0)}")
+    time.sleep(0.18)
+    cdp.shot(SHOT_DIR / "20_image_lightbox.png")
+    cdp.eval("document.querySelector('#ppImageLightbox [data-act=\"rotate\"]').click()")
+    wait_for(cdp, "(document.querySelector('.pp-lb-img-wrap')?.style.transform || '').includes('rotate(90deg)')")
+    cdp.eval("window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))")
+    wait_for(cdp, "document.getElementById('ppImageLightbox').classList.contains('hidden')")
+    bad_open = cdp.eval("""(() => {
+      const res = {
+        js: window.PaperPaneLightbox.open('javascript:alert(1)'),
+        blobJs: window.PaperPaneLightbox.open('blob:javascript:alert(1)'),
+        htmlData: window.PaperPaneLightbox.open('data:text/html,<script>alert(1)</script>'),
+        fileUrl: window.PaperPaneLightbox.open({ src: 'file:///C:/Windows/win.ini' }),
+        protoRel: window.PaperPaneLightbox.open({ items: [{ src: '//evil.example/a.png' }] }),
+        hiddenAfterBad: document.getElementById('ppImageLightbox').classList.contains('hidden'),
+        sidecarBlob: window.PaperPaneLightbox.open('blob:sidecar://md-word-preview/00000000-0000-0000-0000-000000000001'),
+        vscodeBlob: window.PaperPaneLightbox.open('blob:vscode-webview://abc123/00000000-0000-0000-0000-000000000002'),
+      };
+      window.PaperPaneLightbox.close();
+      res.hiddenEnd = document.getElementById('ppImageLightbox').classList.contains('hidden');
+      return res;
+    })()""")
+    assert bad_open == {
+        "js": False, "blobJs": False, "htmlData": False, "fileUrl": False, "protoRel": False,
+        "hiddenAfterBad": True, "sidecarBlob": True, "vscodeBlob": True, "hiddenEnd": True,
+    }, bad_open
+    print("IMAGE_LIGHTBOX_E2E_PASSED")
+
+
+def verify_drag_reorder_blocks(cdp, work_dir):
+    # 1. .md real PointerEvent drag reorder (丙段 -> before 甲段) + Ctrl+Z undo
+    md_d = work_dir / "drag_reorder_test.md"
+    md_d.write_text("甲段内容。\n\n乙段内容。\n\n丙段内容。\n", encoding="utf-8")
+    cdp.eval(f"""(() => {{
+      const bar = document.getElementById('pathInputBar');
+      if (bar.classList.contains('hidden')) document.getElementById('btnTogglePathEdit').click();
+      document.getElementById('filePathInput').value = {json.dumps(str(md_d))};
+      document.getElementById('btnOpenPath').click();
+    }})()""")
+    wait_for(cdp, "document.getElementById('fileNameLabel').textContent === 'drag_reorder_test.md' && document.querySelectorAll('.paper-block.paper-type-paragraph .blk-drag-handle').length === 3")
+    assert not cdp.eval("Boolean(document.querySelector('.paper-block[draggable=\"true\"]'))"), "Must NOT set draggable=true on .paper-block!"
+    md_drag = cdp.eval("""(() => {
+      const blks = Array.from(document.querySelectorAll('.paper-block.paper-type-paragraph'));
+      const srcH = blks[2].querySelector('.blk-drag-handle');
+      const sr = srcH.getBoundingClientRect(), tr = blks[0].getBoundingClientRect();
+      const sx = sr.left + sr.width / 2, sy = sr.top + sr.height / 2;
+      const tx = tr.left + 20, ty = tr.top + tr.height * 0.25;
+      srcH.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, buttons: 1, pointerId: 1, clientX: sx, clientY: sy }));
+      window.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, cancelable: true, button: 0, buttons: 1, pointerId: 1, clientX: tx, clientY: ty }));
+      const st = {
+        hasGhost: Boolean(document.querySelector('.pp-drag-ghost')),
+        hasInd: Boolean(document.querySelector('.pp-drop-indicator') && document.querySelector('.pp-drop-indicator').style.display !== 'none'),
+        dropHidden: document.getElementById('dropOverlay').classList.contains('hidden'),
+      };
+      window.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, cancelable: true, button: 0, buttons: 0, pointerId: 1, clientX: tx, clientY: ty }));
+      return st;
+    })()""")
+    assert md_drag["hasGhost"] and md_drag["hasInd"] and md_drag["dropHidden"], md_drag
+    wait_for(cdp, "!document.querySelector('.pp-drag-ghost') && document.getElementById('dirtyDot').classList.contains('hidden') && Array.from(document.querySelectorAll('.paper-block.paper-type-paragraph .paper-p')).map(p => p.textContent.trim()).join('|') === '丙段内容。|甲段内容。|乙段内容。'")
+    moved_md = md_d.read_text(encoding="utf-8")
+    assert moved_md.index("丙段内容。") < moved_md.index("甲段内容。") < moved_md.index("乙段内容。"), moved_md
+    cdp.eval("document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true }))")
+    wait_for(cdp, "document.getElementById('dirtyDot').classList.contains('hidden') && Array.from(document.querySelectorAll('.paper-block.paper-type-paragraph .paper-p')).map(p => p.textContent.trim()).join('|') === '甲段内容。|乙段内容。|丙段内容。'")
+    undone_md = md_d.read_text(encoding="utf-8")
+    assert undone_md.index("甲段内容。") < undone_md.index("乙段内容。") < undone_md.index("丙段内容。"), undone_md
+
+    # 1b. .md upward drag-merge (丙段 -> center 50% of 甲段 => append, leaving 乙段 untouched) + Ctrl+Z
+    def _drag_center(from_i, to_i, pid):
+        return cdp.eval(f"""(() => {{
+          const blks = Array.from(document.querySelectorAll('.paper-block.paper-type-paragraph'));
+          const srcH = blks[{from_i}].querySelector('.blk-drag-handle');
+          const sr = srcH.getBoundingClientRect(), tr = blks[{to_i}].getBoundingClientRect();
+          const sx = sr.left + sr.width / 2, sy = sr.top + sr.height / 2;
+          const tx = tr.left + 20, ty = tr.top + tr.height * 0.50;
+          srcH.dispatchEvent(new PointerEvent('pointerdown', {{ bubbles: true, cancelable: true, button: 0, buttons: 1, pointerId: {pid}, clientX: sx, clientY: sy }}));
+          window.dispatchEvent(new PointerEvent('pointermove', {{ bubbles: true, cancelable: true, button: 0, buttons: 1, pointerId: {pid}, clientX: tx, clientY: ty }}));
+          const ghost = document.querySelector('.pp-drag-ghost');
+          const ind = document.querySelector('.pp-drop-indicator');
+          const st = {{
+            mergeTarget: blks[{to_i}].classList.contains('is-merge-drop-target'),
+            ghostMerge: Boolean(ghost && ghost.classList.contains('is-merge-mode')),
+            ghostText: ghost ? ghost.textContent : '',
+            indHidden: Boolean(!ind || ind.style.display === 'none'),
+            dropHidden: document.getElementById('dropOverlay').classList.contains('hidden'),
+          }};
+          window.dispatchEvent(new PointerEvent('pointerup', {{ bubbles: true, cancelable: true, button: 0, buttons: 0, pointerId: {pid}, clientX: tx, clientY: ty }}));
+          return st;
+        }})()""")
+
+    up_m = _drag_center(2, 0, 3)
+    assert up_m["mergeTarget"] and up_m["ghostMerge"] and up_m["indHidden"] and up_m["dropHidden"] and "末尾" in up_m["ghostText"], up_m
+    wait_for(cdp, "!document.querySelector('.is-merge-drop-target') && document.getElementById('dirtyDot').classList.contains('hidden') && Array.from(document.querySelectorAll('.paper-block.paper-type-paragraph .paper-p')).map(p => p.textContent.trim()).join('|') === '甲段内容。丙段内容。|乙段内容。'")
+    up_disk = md_d.read_text(encoding="utf-8")
+    assert "甲段内容。丙段内容。" in up_disk and "乙段内容。" in up_disk, up_disk
+    cdp.eval("document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true }))")
+    wait_for(cdp, "document.getElementById('dirtyDot').classList.contains('hidden') && Array.from(document.querySelectorAll('.paper-block.paper-type-paragraph .paper-p')).map(p => p.textContent.trim()).join('|') === '甲段内容。|乙段内容。|丙段内容。'")
+
+    # 1c. .md downward drag-merge (甲段 -> center 50% of 乙段 => prepend)
+    dn_m = _drag_center(0, 1, 4)
+    assert dn_m["mergeTarget"] and dn_m["ghostMerge"] and dn_m["indHidden"] and dn_m["dropHidden"] and "开头" in dn_m["ghostText"], dn_m
+    wait_for(cdp, "document.getElementById('dirtyDot').classList.contains('hidden') && Array.from(document.querySelectorAll('.paper-block.paper-type-paragraph .paper-p')).map(p => p.textContent.trim()).join('|') === '甲段内容。乙段内容。|丙段内容。'")
+    dn_disk = md_d.read_text(encoding="utf-8")
+    assert "甲段内容。乙段内容。" in dn_disk and "丙段内容。" in dn_disk, dn_disk
+
+    # 1d. .md tight-layout regression: moving intervening heading out of "P1\n\n# H2\nP3" must NOT fuse P1 & P3
+    md_tight = work_dir / "drag_tight_layout.md"
+    md_tight.write_text("P1段落。\n\n# H2标题\nP3段落。\n", encoding="utf-8")
+    cdp.eval(f"""(() => {{
+      const bar = document.getElementById('pathInputBar');
+      if (bar.classList.contains('hidden')) document.getElementById('btnTogglePathEdit').click();
+      document.getElementById('filePathInput').value = {json.dumps(str(md_tight))};
+      document.getElementById('btnOpenPath').click();
+    }})()""")
+    wait_for(cdp, "document.getElementById('fileNameLabel').textContent === 'drag_tight_layout.md' && document.querySelectorAll('.paper-block').length === 3")
+    cdp.eval("""(() => {
+      const blks = Array.from(document.querySelectorAll('.paper-block'));
+      const srcH = blks[1].querySelector('.blk-drag-handle');
+      const sr = srcH.getBoundingClientRect(), tr = blks[0].getBoundingClientRect();
+      srcH.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, buttons: 1, pointerId: 6, clientX: sr.left + sr.width / 2, clientY: sr.top + sr.height / 2 }));
+      window.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, cancelable: true, button: 0, buttons: 1, pointerId: 6, clientX: tr.left + 20, clientY: tr.top + tr.height * 0.2 }));
+      window.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, cancelable: true, button: 0, buttons: 0, pointerId: 6, clientX: tr.left + 20, clientY: tr.top + tr.height * 0.2 }));
+    })()""")
+    wait_for(cdp, "document.getElementById('dirtyDot').classList.contains('hidden') && document.querySelectorAll('.paper-block').length === 3 && document.querySelectorAll('.paper-block')[0].classList.contains('paper-type-heading')")
+    tight_disk = md_tight.read_text(encoding="utf-8")
+    assert "P1段落。\n\nP3段落。" in tight_disk and tight_disk.startswith("# H2标题\n\nP1段落。"), repr(tight_disk)
+
+    # 2. .docx real PointerEvent drag reorder preserving native inline <m:oMath>
+    docx_d = work_dir / "drag_reorder_docx.docx"
+    W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+    M = "http://schemas.openxmlformats.org/officeDocument/2006/math"
+    with zipfile.ZipFile(docx_d, "w") as z:
+        z.writestr("[Content_Types].xml", '<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>')
+        z.writestr("_rels/.rels", '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>')
+        z.writestr("word/document.xml", f'<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="{W}" xmlns:m="{M}"><w:body><w:p><w:r><w:t>上段</w:t></w:r><m:oMath><m:r><m:t>u=1</m:t></m:r></m:oMath></w:p><w:p><w:r><w:t>下段</w:t></w:r><m:oMath><m:r><m:t>v=2</m:t></m:r></m:oMath></w:p></w:body></w:document>')
+    cdp.eval(f"""(() => {{
+      const bar = document.getElementById('pathInputBar');
+      if (bar.classList.contains('hidden')) document.getElementById('btnTogglePathEdit').click();
+      document.getElementById('filePathInput').value = {json.dumps(str(docx_d))};
+      document.getElementById('btnOpenPath').click();
+    }})()""")
+    wait_for(cdp, "document.getElementById('fileNameLabel').textContent === 'drag_reorder_docx.docx' && document.querySelectorAll('.paper-block.paper-type-paragraph .blk-drag-handle').length === 2")
+    docx_drag = cdp.eval("""(() => {
+      const blks = Array.from(document.querySelectorAll('.paper-block.paper-type-paragraph'));
+      const srcH = blks[1].querySelector('.blk-drag-handle');
+      const sr = srcH.getBoundingClientRect(), tr = blks[0].getBoundingClientRect();
+      const sx = sr.left + sr.width / 2, sy = sr.top + sr.height / 2;
+      const tx = tr.left + 20, ty = tr.top + tr.height * 0.25;
+      srcH.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, buttons: 1, pointerId: 2, clientX: sx, clientY: sy }));
+      window.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, cancelable: true, button: 0, buttons: 1, pointerId: 2, clientX: tx, clientY: ty }));
+      const st = { hasGhost: Boolean(document.querySelector('.pp-drag-ghost')), dropHidden: document.getElementById('dropOverlay').classList.contains('hidden') };
+      window.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, cancelable: true, button: 0, buttons: 0, pointerId: 2, clientX: tx, clientY: ty }));
+      return st;
+    })()""")
+    assert docx_drag["hasGhost"] and docx_drag["dropHidden"], docx_drag
+    wait_for(cdp, "Array.from(document.querySelectorAll('.paper-block.paper-type-paragraph .paper-math-inline math')).map(m => (m.textContent || '').replace(/\\s+/g, '')).join('|') === 'v=2|u=1'")
+    with zipfile.ZipFile(docx_d, "r") as z:
+        body = ET.fromstring(z.read("word/document.xml")).find(f"{{{W}}}body")
+        paras = body.findall(f"{{{W}}}p")
+        assert len(paras) == 2 and len(paras[0].findall(f".//{{{M}}}oMath")) == 1 and len(paras[1].findall(f".//{{{M}}}oMath")) == 1
+        assert "v=2" in "".join(paras[0].itertext()) and "u=1" in "".join(paras[1].itertext())
+
+    # 2b. .docx downward drag-merge (idx 0 v=2 -> center 50% of idx 1 u=1 => prepend into 1 <w:p> with v=2 first, u=1 second)
+    docx_m = _drag_center(0, 1, 5)
+    assert docx_m["mergeTarget"] and docx_m["ghostMerge"] and docx_m["indHidden"] and docx_m["dropHidden"] and "开头" in docx_m["ghostText"], docx_m
+    wait_for(cdp, "document.querySelectorAll('.paper-block.paper-type-paragraph').length === 1 && Array.from(document.querySelectorAll('.paper-block.paper-type-paragraph .paper-math-inline math')).map(m => (m.textContent || '').replace(/\\s+/g, '')).join('|') === 'v=2|u=1'")
+    with zipfile.ZipFile(docx_d, "r") as z:
+        body = ET.fromstring(z.read("word/document.xml")).find(f"{{{W}}}body")
+        paras = body.findall(f"{{{W}}}p")
+        assert len(paras) == 1 and len(paras[0].findall(f".//{{{M}}}oMath")) == 2
+        joined = "".join(paras[0].itertext())
+        assert "v=2" in joined and "u=1" in joined and joined.index("v=2") < joined.index("u=1"), joined
+    print("DRAG_REORDER_E2E_PASSED")
+
+
 def verify_scroll_anchor_stability(cdp, work_dir, base_url):
     doc = work_dir / "anchor_stability.md"
     parts = ["# 视口锚点防偏移测试\n", "首段用于接收上方 AI 提案卡片，验证下方阅读区不发生位移。\n"]
@@ -1821,6 +2009,8 @@ def main():
         verify_table_editor_and_fmt_bar(cdp, work_dir, base_url)
         verify_scroll_sync(cdp, work_dir)
         verify_wysiwyg_and_bookmark_layout(cdp, work_dir)
+        verify_image_lightbox(cdp, work_dir)
+        verify_drag_reorder_blocks(cdp, work_dir)
         verify_scroll_anchor_stability(cdp, work_dir, base_url)
         verify_a4_visual_pagination(cdp, work_dir)
         verify_real_word_render(base_url, work_dir)

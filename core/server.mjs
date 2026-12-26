@@ -32,6 +32,7 @@ const STATIC_FILES = {
   '/outline-rail.js': { file: 'outline-rail.js', type: 'application/javascript; charset=utf-8' },
   '/tex-parser.js': { file: 'tex-parser.js', type: 'application/javascript; charset=utf-8' },
   '/paper-editor.js': { file: 'paper-editor.js', type: 'application/javascript; charset=utf-8' },
+  '/image-lightbox.js': { file: 'image-lightbox.js', type: 'application/javascript; charset=utf-8' },
   '/history-panel.js': { file: 'history-panel.js', type: 'application/javascript; charset=utf-8' },
   '/review-queue.js': { file: 'review-queue.js', type: 'application/javascript; charset=utf-8' },
   '/wysiwyg-block.js': { file: 'wysiwyg-block.js', type: 'application/javascript; charset=utf-8' },
@@ -46,7 +47,7 @@ const ASSET_MIME = {
   '.css': 'text/css; charset=utf-8', '.woff2': 'font/woff2', '.woff': 'font/woff', '.ttf': 'font/ttf',
 };
 const IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg', '.bmp']);
-const WATCHED_UI_FILES = ['index.html', 'styles.css', 'onboarding.css', 'onboarding.js', 'outline-rail.css', 'outline-rail.js', 'tex-parser.js', 'wysiwyg-block.js', 'paper-editor.js', 'history-panel.js', 'review-queue.js', 'format-checker.js', 'app.js'].map((f) => join(PUBLIC_DIR, f));
+const WATCHED_UI_FILES = ['index.html', 'styles.css', 'onboarding.css', 'onboarding.js', 'outline-rail.css', 'outline-rail.js', 'tex-parser.js', 'wysiwyg-block.js', 'paper-editor.js', 'image-lightbox.js', 'history-panel.js', 'review-queue.js', 'format-checker.js', 'app.js'].map((f) => join(PUBLIC_DIR, f));
 
 function sha1Hex(data) {
   return createHash('sha1').update(data).digest('hex');
@@ -889,6 +890,46 @@ export async function startServer(options = {}) {
         }
         cleanOmmlXml = body.ommlXml;
       }
+      let mergePayload = null;
+      if (body.op === 'merge_paragraphs') {
+        const dragMerge = Boolean(body.dragMerge);
+        const placement = body.placement ? String(body.placement) : 'append';
+        if (placement !== 'append' && placement !== 'prepend') {
+          return sendJson(res, 400, { ok: false, error: 'merge_paragraphs 的 placement 必须为 "append" 或 "prepend"' });
+        }
+        const idxValid = Number.isInteger(body.bodyIndex)
+          && Number.isInteger(body.mergeBodyIndex)
+          && body.bodyIndex >= 0
+          && body.mergeBodyIndex >= 0
+          && (dragMerge ? (body.mergeBodyIndex !== body.bodyIndex) : (body.mergeBodyIndex > body.bodyIndex));
+        if (!idxValid) {
+          return sendJson(res, 400, { ok: false, error: 'merge_paragraphs 需要有效的段落索引 (bodyIndex, mergeBodyIndex)' });
+        }
+        const rawSide = body.editedSide === undefined || body.editedSide === null ? '' : body.editedSide;
+        if (typeof rawSide !== 'string' || !['', 'first', 'second'].includes(rawSide)) {
+          return sendJson(res, 400, { ok: false, error: 'editedSide 必须为空字符串、"first" 或 "second"' });
+        }
+        mergePayload = {
+          mergeBodyIndex: body.mergeBodyIndex,
+          editedSide: rawSide,
+          ...(dragMerge ? { dragMerge: true, placement } : {}),
+        };
+      }
+      let movePayload = null;
+      if (body.op === 'move_block') {
+        if (
+          !Number.isInteger(body.bodyIndex)
+          || !Number.isInteger(body.targetBodyIndex)
+          || body.bodyIndex < 0
+          || body.targetBodyIndex < 0
+        ) {
+          return sendJson(res, 400, { ok: false, error: 'move_block 需要有效的非负整数索引 (bodyIndex, targetBodyIndex)' });
+        }
+        if (body.position !== 'before' && body.position !== 'after') {
+          return sendJson(res, 400, { ok: false, error: 'move_block 的 position 必须为 "before" 或 "after"' });
+        }
+        movePayload = { targetBodyIndex: body.targetBodyIndex, position: body.position };
+      }
       return await withDocMutex(abs, () => withInFlight(abs, async () => {
         const prevBuf = readFileSync(abs);
         const prevHash = sha1Hex(prevBuf);
@@ -914,19 +955,26 @@ export async function startServer(options = {}) {
           forceUnlock: Boolean(body.forceUnlock),
           ...(cleanExtraOmmls && Object.keys(cleanExtraOmmls).length ? { extraOmmls: cleanExtraOmmls } : {}),
           ...(cleanOmmlXml ? { ommlXml: cleanOmmlXml } : {}),
+          ...(mergePayload || {}),
+          ...(movePayload || {}),
         }));
         if (patched && patched.conflict) {
           return sendJson(res, 409, { ok: false, ...patched });
         }
         const nextBuf = readFileSync(abs);
         const nextHash = sha1Hex(nextBuf);
-        const saveSrc = body.source === 'ai_edit' ? 'ai_edit' : 'user_save';
-        history.onUserSave(abs, prevText, patched.plainText || '', nextHash, { prevBuffer: prevBuf, nextBuffer: nextBuf, source: saveSrc });
+        const isNoop = Boolean(patched && patched.noop);
+        if (!isNoop) {
+          const saveSrc = body.source === 'ai_edit' ? 'ai_edit' : 'user_save';
+          history.onUserSave(abs, prevText, patched.plainText || '', nextHash, { prevBuffer: prevBuf, nextBuffer: nextBuf, source: saveSrc });
+        }
         bridge.saveState({ lastFile: abs });
         const hc = history.getHistoryCount(abs);
-        broadcast('docx-updated', { path: abs, contentHash: nextHash, historyCount: hc, ts: Date.now() });
+        if (!isNoop) {
+          broadcast('docx-updated', { path: abs, contentHash: nextHash, historyCount: hc, ts: Date.now() });
+        }
         return sendJson(res, 200, {
-          ok: true, docKind: 'docx', path: abs, content: patched.plainText || '', docx: patched,
+          ok: true, ...(isNoop ? { noop: true } : {}), docKind: 'docx', path: abs, content: patched.plainText || '', docx: patched,
           contentHash: nextHash, mtimeMs: patched.mtimeMs, size: patched.size,
           historyCount: hc, historyStamp: history.getHistoryStamp(abs), assetsStamp: `docx:${nextHash.slice(0, 12)}`,
         });
