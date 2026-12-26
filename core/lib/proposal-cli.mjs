@@ -1,10 +1,11 @@
 #!/usr/bin/env node
-import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
-import { dirname, extname, isAbsolute, relative, resolve, sep } from 'node:path';
+import { existsSync, readFileSync, statSync } from 'node:fs';
+import { extname, resolve } from 'node:path';
 import { listBlockTags, upsertBlockTag } from './block-tags.mjs';
 import { createBridge, extractMarkdownImageRefs } from './bridge.mjs';
 import { isEntrypoint, resolveDataDir, resolveDataPaths } from './env.mjs';
 import { assertDocPath, isDocxPath, listFigureTags, resolveFigureAbs, upsertFigureTag } from './figure-tags.mjs';
+import { assertNoUnsafePath, assertOutsideDataDir as assertOutsideDataDirBase } from './path-guard.mjs';
 import {
   appendProposalFeedback, cleanupStaleTagsForDocument, cleanupSupersededTags,
   cleanupTagAfterProposalRemoved, clearStaleProposals, collectLiveDocxSignatures,
@@ -12,43 +13,10 @@ import {
 } from './proposals.mjs';
 import { callInstanceApi, findActiveInstance } from './runtime-registry.mjs';
 
-function assertNoUnsafePath(rawPath) {
-  const raw = String(rawPath ?? '');
-  const trimmed = raw.trim();
-  if (raw.includes('\0') || /^[\\/]{2}[?.][\\/]/.test(trimmed)) {
-    throw new Error('禁止使用扩展设备路径或空字节路径');
-  }
-  return trimmed;
-}
-
-function resolveRealWithParent(rawPath) {
-  const trimmed = assertNoUnsafePath(rawPath);
-  let cur = resolve(trimmed);
-  const tail = [];
-  while (!existsSync(cur)) {
-    const parent = dirname(cur);
-    if (parent === cur) break;
-    tail.unshift(cur.slice(parent.length).replace(/^[\\/]+/, ''));
-    cur = parent;
-  }
-  let realBase = cur;
-  try { realBase = realpathSync(cur); } catch {}
-  const out = tail.length ? resolve(realBase, ...tail) : realBase;
-  assertNoUnsafePath(out);
-  return out;
-}
+const CLI_DATA_DIR_ERROR = '禁止通过提案 CLI 访问插件内部数据目录';
 
 function assertOutsideDataDir(rawPath, dataDir) {
-  const trimmed = assertNoUnsafePath(rawPath);
-  const abs = resolve(trimmed);
-  const dataReal = resolveRealWithParent(dataDir);
-  const targetReal = resolveRealWithParent(abs);
-  const baseCmp = process.platform === 'win32' ? dataReal.toLowerCase() : dataReal;
-  const targetCmp = process.platform === 'win32' ? targetReal.toLowerCase() : targetReal;
-  const rel = relative(baseCmp, targetCmp);
-  const isOutside = rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel);
-  if (!rel || !isOutside) throw new Error('禁止通过提案 CLI 访问插件内部数据目录');
-  return abs;
+  return assertOutsideDataDirBase(rawPath, { dataDir, errorMessage: CLI_DATA_DIR_ERROR });
 }
 
 const BOOLEAN_FLAGS = new Set(['all', 'orphan-tags', 'help']);

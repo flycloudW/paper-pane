@@ -125,7 +125,7 @@
     let scope = null;
     let sel = '.paper-img';
     if (isProp) {
-      scope = img.closest ? img.closest('.prop-review-card, .drawer-prop-card, .prop-fig-compare') : null;
+      scope = img.closest ? img.closest('.prop-review-card, .prop-fig-compare') : null;
       sel = PROP_IMG_SEL;
     } else {
       scope = (img.closest && img.closest('#paperSheet')) || document.getElementById('paperSheet');

@@ -186,7 +186,6 @@
   }
 
   function buildProposalCardEl(prop, opts = {}) {
-    const isDrawer = Boolean(opts.isDrawer);
     const fallbackRich = (typeof window !== 'undefined' && window.PaperEditor && typeof window.PaperEditor.renderRichSnippetHtml === 'function')
       ? window.PaperEditor.renderRichSnippetHtml
       : null;
@@ -199,9 +198,7 @@
     const renderPreviewFn = typeof opts.renderRenderedPreview === 'function' ? opts.renderRenderedPreview : null;
 
     const card = document.createElement('div');
-    card.className = isDrawer
-      ? `drawer-prop-card${prop.status === 'pending_review' ? ' is-pending' : ''}`
-      : 'prop-review-card';
+    card.className = 'prop-review-card';
     card.dataset.proposalId = prop.id;
     card.addEventListener('click', (e) => e.stopPropagation());
     card.addEventListener('dblclick', (e) => e.stopPropagation());
@@ -279,7 +276,7 @@
       headRight.appendChild(tabs);
     }
 
-    if (!isDrawer && prop.status === 'pending_review' && Number(opts.pendingTotal) >= 2 && Number.isInteger(opts.pendingIndex)) {
+    if (prop.status === 'pending_review' && Number(opts.pendingTotal) >= 2 && Number.isInteger(opts.pendingIndex)) {
       const stepWrap = document.createElement('div');
       stepWrap.className = 'prop-card-stepper';
       stepWrap.setAttribute('aria-label', '切换待验收提案');
@@ -310,13 +307,6 @@
       stepWrap.appendChild(btnPrev);
       stepWrap.appendChild(btnNext);
       headRight.appendChild(stepWrap);
-    } else if (isDrawer && typeof opts.onJump === 'function') {
-      const btnJump = document.createElement('button');
-      btnJump.type = 'button';
-      btnJump.className = 'prop-btn';
-      btnJump.textContent = '定位';
-      btnJump.onclick = () => opts.onJump(prop);
-      headRight.appendChild(btnJump);
     }
     if (headRight.childNodes.length) head.appendChild(headRight);
     card.appendChild(head);
@@ -842,8 +832,6 @@
 
   function createReviewQueue(rawOpts = {}) {
     const opts = rawOpts || {};
-    const legacyDrawer = document.getElementById('reviewDrawer');
-    if (legacyDrawer) legacyDrawer.classList.add('hidden');
     const badgeEl = document.getElementById('reviewBadge');
     const mountHost = opts.paperWrapEl || document.getElementById('paperWrap') || document.getElementById('paperView') || document.body;
     const prevRail = document.getElementById('reviewRail');
@@ -1703,7 +1691,6 @@
     computeDiffOps,
     buildInlineDiffEl,
     buildProposalCardEl,
-    buildInlineReviewCard: buildProposalCardEl,
     buildSingleTicketPrompt,
     buildDispatchPromptText,
     create: createReviewQueue,

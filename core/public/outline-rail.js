@@ -432,22 +432,6 @@
       }, PULSE_DURATION_MS);
     }
 
-    function formatBookmarkMetaTime(raw) {
-      if (!raw) return '';
-      const d = new Date(raw);
-      if (Number.isNaN(d.getTime())) return '';
-      const p2 = (n) => String(n).padStart(2, '0');
-      return `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())} ${p2(d.getHours())}:${p2(d.getMinutes())}`;
-    }
-
-    function ensureBmPillFallbackStyle() {
-      if (typeof document === 'undefined' || !document.head || document.getElementById('paperpaneOlBmFallbackStyle')) return;
-      const st = document.createElement('style');
-      st.id = 'paperpaneOlBmFallbackStyle';
-      st.textContent = '.ol-bm-pill{flex:0 0 auto;max-width:210px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:2px 8px;border-radius:999px;border:1px solid var(--wp-accent-border,rgba(79,70,229,.28));background:var(--wp-accent-soft,rgba(79,70,229,.09));color:var(--wp-accent,#4f46e5);font-size:11.5px;font-weight:500;line-height:1.4;cursor:pointer;}.ol-bm-pill:hover{filter:brightness(.96);}.ol-bm-pill.hidden{display:none;}';
-      document.head.insertBefore(st, document.head.firstChild);
-    }
-
     function setBookmark(bm, onJump) {
       if (destroyed) return;
       bookmark = (bm && typeof bm === 'object') ? bm : null;

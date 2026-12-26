@@ -2,6 +2,7 @@
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { UI_WATCH_FILES } from '../core/lib/asset-manifest.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = resolve(__dirname, '..', 'core', 'public');
@@ -46,22 +47,6 @@ export function isCodexLoopbackUrl(baseUrl) {
   } catch {
     return false;
   }
-}
-
-export function buildLoopbackDomains(extraOrigin = '') {
-  const list = [];
-  for (const p of getCodexPreferredPorts()) {
-    list.push(`http://127.0.0.1:${p}`, `http://localhost:${p}`);
-  }
-  const raw = String(extraOrigin || '').trim();
-  if (raw) {
-    try {
-      const u = new URL(raw);
-      const portPart = u.port ? `:${u.port}` : '';
-      list.push(u.origin, `${u.protocol}//127.0.0.1${portPart}`, `${u.protocol}//localhost${portPart}`);
-    } catch {}
-  }
-  return [...new Set(list)];
 }
 
 export function buildUiResourceMeta() {
@@ -240,12 +225,7 @@ function inlineCssWithFonts(relHref) {
 const bundleCache = new Map();
 
 function computePublicStamp() {
-  const files = [
-    'index.html', 'styles.css', 'onboarding.css', 'outline-rail.css',
-    'tex-parser.js', 'review-queue.js', 'wysiwyg-block.js', 'paper-editor.js', 'image-lightbox.js',
-    'history-panel.js', 'onboarding.js', 'outline-rail.js', 'format-checker.js', 'app.js',
-  ];
-  return files.map((f) => {
+  return UI_WATCH_FILES.map((f) => {
     try { const st = statSync(join(PUBLIC_DIR, f)); return `${f}:${Math.round(st.mtimeMs)}:${st.size}`; } catch { return `${f}:0`; }
   }).join('|');
 }

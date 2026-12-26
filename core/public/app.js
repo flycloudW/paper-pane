@@ -91,6 +91,9 @@
   }
 
   function normRelKey(src) {
+    if (window.PaperBlocks && typeof window.PaperBlocks.normRelKey === 'function') {
+      return window.PaperBlocks.normRelKey(src);
+    }
     let s = String(src || '').trim();
     const m = s.match(/^(.*?\.(?:png|jpe?g|gif|webp|svg|bmp))(?:[?#].*)?$/i);
     s = m ? m[1] : s.split(/[?#]/)[0];
@@ -98,306 +101,34 @@
     return s.replace(/\\/g, '/').replace(/^\.\//, '').toLowerCase();
   }
 
-  function getCodexBridge() {
-    return (window.__WORD_PREVIEW_CODEX_BRIDGE__ && typeof window.__WORD_PREVIEW_CODEX_BRIDGE__ === 'object')
-      ? window.__WORD_PREVIEW_CODEX_BRIDGE__
-      : null;
-  }
-
-  function isCodexNativeRpc() {
-    const b = getCodexBridge();
-    return Boolean(b && b.isNativeRpc);
-  }
-
-  function isCodexAppHost() {
-    const mode = state.hostMode || window.__WORD_PREVIEW_HOST__ || '';
-    return mode === 'codex-app' && (Boolean(getCodexBridge()) || Boolean(window.parent && window.parent !== window));
-  }
-
-  function postToHostParent(payload) {
-    if (isCodexNativeRpc()) return;
-    const mode = state.hostMode || window.__WORD_PREVIEW_HOST__ || '';
-    if (window.parent && window.parent !== window && (mode === 'vscode' || mode === 'codex-app' || Boolean(window.sidecar))) {
-      const msg = (mode === 'codex-app' && codexShellNonce && payload && typeof payload === 'object')
-        ? { ...payload, nonce: codexShellNonce }
-        : payload;
-      const targetOrigin = (mode === 'codex-app' && codexParentOrigin) ? codexParentOrigin : '*';
-      try { window.parent.postMessage(msg, targetOrigin); } catch {}
-    }
-  }
-
-  let codexDispatchSeq = 1;
-  const pendingCodexDispatches = new Map();
-
-  function dispatchViaCodexApp(payload) {
-    const bridge = getCodexBridge();
-    if (bridge && typeof bridge.dispatchAgent === 'function') {
-      return Promise.resolve(bridge.dispatchAgent(payload));
-    }
-    const requestId = `cdx_${Date.now().toString(36)}_${codexDispatchSeq++}`;
-    return new Promise((resolveP) => {
-      const timer = setTimeout(() => {
-        if (pendingCodexDispatches.delete(requestId)) {
-          resolveP({ ok: false, error: '等待 Codex 宿主响应超时' });
-        }
-      }, 12000);
-      pendingCodexDispatches.set(requestId, (res) => {
-        clearTimeout(timer);
-        resolveP(res || { ok: false, error: '空响应' });
-      });
-      postToHostParent({ type: 'mdwp:dispatch-agent', requestId, ...payload });
-    });
-  }
-
-  let activePaperSelection = '';
-  let activeSelectionBlock = null;
-  let lastPostedContextSig = '';
-  let contextSyncInFlight = false;
-  let contextSyncPending = false;
-  let contextSyncGen = 0;
-  let contextSyncTimer = null;
-  let lastViewportBlockIdx = -1;
-  let lastEditingBlockIdx = -1;
-
-  function invalidateContextSyncCache() {
-    lastPostedContextSig = '';
-    contextSyncGen += 1;
-  }
-
-  function resolveContextHost() {
-    if (isCodexAppHost()) return 'codex-app';
-    const raw = String(state.hostMode || window.__WORD_PREVIEW_HOST__ || '').trim();
-    if (raw && raw !== 'standalone') return raw;
-    if (window.__ANTIGRAVITY_SIDECAR_CONFIG__) return 'agy';
-    return raw || 'standalone';
-  }
-
-  function isSameBlockContext(a, b) {
-    if (a === b) return true;
-    if (!a || !b) return false;
-    return a.idx === b.idx
-      && a.bodyIndex === b.bodyIndex
-      && a.anchor === b.anchor
-      && a.blockType === b.blockType
-      && a.startLine === b.startLine
-      && a.endLine === b.endLine
-      && a.raw === b.raw;
-  }
-
-  function buildContextCounts() {
-    const openBlockCount = Object.values(state.blockTags || {}).filter((t) => t && t.status && t.status !== 'done').length;
-    const openFigureCount = (state.figureTagItems || []).filter((t) => t && t.status && t.status !== 'done').length;
-    const pendingProposalCount = (state.proposals || []).filter((p) => p && p.status === 'pending_review').length;
-    return { openBlockCount, openFigureCount, pendingProposalCount };
-  }
-
-  function buildFullContextPayload() {
-    const { openBlockCount, openFigureCount, pendingProposalCount } = buildContextCounts();
-    const inPaper = Boolean(state.filePath && state.mode === 'paper');
-    const editingBlock = (inPaper && paperEditor && typeof paperEditor.getEditingBlockContext === 'function')
-      ? paperEditor.getEditingBlockContext()
-      : null;
-    const viewportBlock = (inPaper && paperEditor && typeof paperEditor.getViewportBlockContext === 'function')
-      ? paperEditor.getViewportBlockContext()
-      : null;
-    lastEditingBlockIdx = editingBlock ? editingBlock.idx : -1;
-    lastViewportBlockIdx = viewportBlock ? viewportBlock.idx : -1;
-    const selection = inPaper ? activePaperSelection : '';
-    const selectionBlock = (inPaper && selection) ? (activeSelectionBlock || null) : null;
-    return {
-      filePath: state.filePath || '',
-      fileName: state.filePath ? baseName(state.filePath) : '',
-      docKind: state.filePath ? (state.docKind || 'md') : '',
-      mode: state.mode || 'welcome',
-      selection,
-      selectionBlock,
-      editingBlock,
-      viewportBlock,
-      openBlockCount,
-      openFigureCount,
-      pendingProposalCount,
-      host: resolveContextHost(),
-    };
-  }
-
-  function postLiveContextNow() {
-    if (contextSyncInFlight) {
-      contextSyncPending = true;
-      return;
-    }
-    const payload = buildFullContextPayload();
-    const sig = JSON.stringify(payload);
-    if (sig === lastPostedContextSig) return;
-    const myGen = contextSyncGen;
-    contextSyncInFlight = true;
-    contextSyncPending = false;
-    const headers = { 'Content-Type': 'application/json' };
-    if (!(window.sidecar && typeof window.sidecar.fetch === 'function')) {
-      const tok = resolveClientToken();
-      if (tok) headers['X-Sidecar-Token'] = tok;
-    }
-    Promise.resolve(getFetcher()('/api/context', {
-      method: 'POST',
-      headers,
-      body: sig,
-    })).then((resp) => {
-      if (resp && resp.ok && myGen === contextSyncGen) {
-        lastPostedContextSig = sig;
-      }
-    }).catch(() => {}).finally(() => {
-      contextSyncInFlight = false;
-      if (contextSyncPending) {
-        contextSyncPending = false;
-        postLiveContextNow();
-      }
-    });
-  }
-
-  function scheduleContextSync(delayMs = 180) {
-    const effDelay = isCodexNativeRpc() ? Math.max(delayMs, 300) : delayMs;
-    clearTimeout(contextSyncTimer);
-    contextSyncTimer = setTimeout(() => {
-      contextSyncTimer = null;
-      postLiveContextNow();
-    }, effDelay);
-  }
-
-  function emitCodexContextUpdate(selection = undefined, selectionBlock = undefined) {
-    if (selection !== undefined) {
-      activePaperSelection = String(selection || '').trim().slice(0, 2400);
-      if (selectionBlock !== undefined) {
-        activeSelectionBlock = activePaperSelection ? (selectionBlock || null) : null;
-      } else if (!activePaperSelection) {
-        activeSelectionBlock = null;
-      }
-    }
-    if (!state.filePath || state.mode !== 'paper') {
-      activePaperSelection = '';
-      activeSelectionBlock = null;
-    }
-    if (isCodexAppHost()) {
-      const { openBlockCount, openFigureCount, pendingProposalCount } = buildContextCounts();
-      const ctxPayload = {
-        filePath: state.filePath || '',
-        fileName: state.filePath ? baseName(state.filePath) : '',
-        openBlockCount,
-        openFigureCount,
-        pendingProposalCount,
-        selection: activePaperSelection.slice(0, 1200),
-      };
-      const bridge = getCodexBridge();
-      if (bridge && typeof bridge.updateModelContext === 'function') {
-        bridge.updateModelContext(ctxPayload);
-      } else {
-        postToHostParent({ type: 'mdwp:context-update', ...ctxPayload });
-      }
-    }
-    scheduleContextSync(180);
-  }
-
-  function bindCodexSelectionSync() {
-    let selTimer = null;
-    const excludeSel = 'button, input, textarea, select, [contenteditable="true"], .be-wysiwyg-wrap, .wys-math-pop, .paper-page-break, .paper-page-badge, .prop-review-card, .blk-tag-banner, .fig-tag-banner, .block-editor-box';
-
-    const syncSelectionNow = () => {
-      if (!state.filePath || state.mode !== 'paper') {
-        if (activePaperSelection || activeSelectionBlock) emitCodexContextUpdate('', null);
-        return;
-      }
-      const sheet = $('paperSheet');
-      const sel = window.getSelection ? window.getSelection() : null;
-      if (!sheet || !sel || sel.isCollapsed || !sel.rangeCount) {
-        if (!document.hasFocus()) return;
-        if (activePaperSelection || activeSelectionBlock) emitCodexContextUpdate('', null);
-        return;
-      }
-      const anchorNode = sel.anchorNode;
-      const focusNode = sel.focusNode;
-      const inSheet = anchorNode && focusNode && sheet.contains(anchorNode) && sheet.contains(focusNode);
-      if (!inSheet) {
-        if (!document.hasFocus()) return;
-        if (activePaperSelection || activeSelectionBlock) emitCodexContextUpdate('', null);
-        return;
-      }
-      const anchorEl = anchorNode.nodeType === 1 ? anchorNode : anchorNode.parentElement;
-      const focusEl = focusNode.nodeType === 1 ? focusNode : focusNode.parentElement;
-      if (
-        (anchorEl && (anchorEl.isContentEditable || (anchorEl.closest && anchorEl.closest(excludeSel))))
-        || (focusEl && (focusEl.isContentEditable || (focusEl.closest && focusEl.closest(excludeSel))))
-      ) {
-        if (!document.hasFocus()) return;
-        if (activePaperSelection || activeSelectionBlock) emitCodexContextUpdate('', null);
-        return;
-      }
-      const txt = String(sel.toString() || '').replace(/\s+/g, ' ').trim().slice(0, 2400);
-      if (!txt) {
-        if (!document.hasFocus()) return;
-        if (activePaperSelection || activeSelectionBlock) emitCodexContextUpdate('', null);
-        return;
-      }
-      const selBlock = (paperEditor && typeof paperEditor.getBlockContextAt === 'function')
-        ? (paperEditor.getBlockContextAt(anchorEl) || paperEditor.getBlockContextAt(focusEl) || null)
-        : null;
-      if (txt !== activePaperSelection || !isSameBlockContext(selBlock, activeSelectionBlock)) {
-        emitCodexContextUpdate(txt, selBlock);
-      }
-    };
-
-    const scheduleSelectionSync = (delayMs = 200) => {
-      clearTimeout(selTimer);
-      selTimer = setTimeout(() => {
-        selTimer = null;
-        syncSelectionNow();
-      }, delayMs);
-    };
-
-    document.addEventListener('selectionchange', () => {
-      scheduleSelectionSync(200);
-    });
-
-    const sheetEl = $('paperSheet');
-    if (sheetEl) {
-      sheetEl.addEventListener('mouseup', () => {
-        scheduleSelectionSync(30);
-      });
-      sheetEl.addEventListener('dblclick', () => {
-        if (state.filePath && state.mode === 'paper') {
-          setTimeout(() => {
-            if (paperEditor && paperEditor.isEditing && paperEditor.isEditing()) {
-              scheduleContextSync(180);
-            }
-          }, 30);
-        }
-      });
-      sheetEl.addEventListener('focusin', () => {
-        if (state.filePath && state.mode === 'paper') scheduleContextSync(180);
-      });
-      sheetEl.addEventListener('focusout', () => {
-        if (state.filePath && state.mode === 'paper') scheduleContextSync(220);
-      });
-      sheetEl.addEventListener('input', () => {
-        if (state.filePath && state.mode === 'paper' && paperEditor && paperEditor.isEditing && paperEditor.isEditing()) {
-          scheduleContextSync(450);
-        }
-      });
-    }
-
-    const syncIfEditingChanged = () => {
-      if (!state.filePath || state.mode !== 'paper') return;
-      const nowEditing = Boolean(paperEditor && paperEditor.isEditing && paperEditor.isEditing());
-      if (nowEditing || lastEditingBlockIdx >= 0) {
-        scheduleContextSync(180);
-      }
-    };
-    document.addEventListener('mouseup', () => {
-      if (lastEditingBlockIdx >= 0) setTimeout(syncIfEditingChanged, 30);
-    });
-    document.addEventListener('keyup', (e) => {
-      if (lastEditingBlockIdx >= 0 && (e.key === 'Escape' || e.key === 'Enter')) {
-        setTimeout(syncIfEditingChanged, 30);
-      }
-    });
-  }
+  const hostContext = window.PaperPaneHostContext.createHostContextBridge({
+    state,
+    api,
+    baseName,
+    getPaperEditor: () => paperEditor,
+    getFetcher,
+    resolveClientToken,
+    getEl: $,
+    getCodexShellNonce: () => codexShellNonce,
+    getCodexParentOrigin: () => codexParentOrigin,
+    isUserActivelyEditing,
+    isInRestartWindow,
+    isVscodeHost,
+  });
+  const {
+    getCodexBridge,
+    isCodexNativeRpc,
+    isCodexAppHost,
+    postToHostParent,
+    dispatchViaCodexApp,
+    resolveCodexDispatchResult,
+    invalidateContextSyncCache,
+    resetContextSelection,
+    scheduleContextSync,
+    emitCodexContextUpdate,
+    syncViewportBlockOnScroll,
+    bindCodexSelectionSync,
+  } = hostContext;
 
   function formatDispatchError(err) {
     const raw = (err && typeof err === 'object' && typeof err.message === 'string')
@@ -423,87 +154,7 @@
     return trimmed || '未知错误';
   }
 
-  function findUniqueLineSlice(haystack, needle) {
-    if (!needle.length) return -1;
-    let found = -1;
-    for (let i = 0; i <= haystack.length - needle.length; i++) {
-      let ok = true;
-      for (let j = 0; j < needle.length; j++) {
-        if (haystack[i + j] !== needle[j]) { ok = false; break; }
-      }
-      if (ok) {
-        if (found >= 0) return -1;
-        found = i;
-      }
-    }
-    return found;
-  }
-
-  function tryThreeWayMerge(baseText, localText, diskText) {
-    const base = String(baseText ?? '');
-    const local = String(localText ?? '');
-    const disk = String(diskText ?? '');
-    const bNorm = base.replace(/\r\n/g, '\n');
-    const lNorm = local.replace(/\r\n/g, '\n');
-    const dNorm = disk.replace(/\r\n/g, '\n');
-    if (lNorm === bNorm || lNorm === dNorm) return { ok: true, merged: disk, hadLocalChanges: false };
-
-    const eol = disk.includes('\r\n') ? '\r\n' : '\n';
-    const bLines = bNorm.split('\n');
-    const lLines = lNorm.split('\n');
-    const dLines = dNorm.split('\n');
-
-    let p = 0;
-    while (p < bLines.length && p < lLines.length && bLines[p] === lLines[p]) p++;
-    let s = 0;
-    while (s < bLines.length - p && s < lLines.length - p && bLines[bLines.length - 1 - s] === lLines[lLines.length - 1 - s]) s++;
-
-    const oldSlice = bLines.slice(p, bLines.length - s);
-    const newSlice = lLines.slice(p, lLines.length - s);
-
-    if (oldSlice.length > 0 && oldSlice.some((ln) => ln.trim().length > 0)) {
-      if (findUniqueLineSlice(bLines, oldSlice) >= 0) {
-        const idx = findUniqueLineSlice(dLines, oldSlice);
-        if (idx >= 0) {
-          const merged = [...dLines.slice(0, idx), ...newSlice, ...dLines.slice(idx + oldSlice.length)].join(eol);
-          return { ok: true, merged, hadLocalChanges: true };
-        }
-      }
-      // Fallback with ±1 line context when oldSlice itself wasn't unique in base
-      const ctxStart = Math.max(0, p - 1);
-      const ctxEnd = Math.min(bLines.length, bLines.length - s + 1);
-      const ctxOld = bLines.slice(ctxStart, ctxEnd);
-      const ctxNew = [...bLines.slice(ctxStart, p), ...newSlice, ...bLines.slice(bLines.length - s, ctxEnd)];
-      if (findUniqueLineSlice(bLines, ctxOld) >= 0) {
-        const idx = findUniqueLineSlice(dLines, ctxOld);
-        if (idx >= 0) {
-          const merged = [...dLines.slice(0, idx), ...ctxNew, ...dLines.slice(idx + ctxOld.length)].join(eol);
-          return { ok: true, merged, hadLocalChanges: true };
-        }
-      }
-    } else if (oldSlice.length === 0 && newSlice.length > 0) {
-      const ctxBefore = [];
-      for (let k = p - 1; k >= 0 && ctxBefore.length < 4; k--) {
-        ctxBefore.unshift(bLines[k]);
-        if (bLines[k].trim()) break;
-      }
-      const ctxAfter = [];
-      for (let k = bLines.length - s; k < bLines.length && ctxAfter.length < 4; k++) {
-        ctxAfter.push(bLines[k]);
-        if (bLines[k].trim()) break;
-      }
-      const anchor = [...ctxBefore, ...ctxAfter];
-      if (anchor.length > 0 && anchor.some((ln) => ln.trim().length > 0) && findUniqueLineSlice(bLines, anchor) >= 0) {
-        const idx = findUniqueLineSlice(dLines, anchor);
-        if (idx >= 0) {
-          const insAt = idx + ctxBefore.length;
-          const merged = [...dLines.slice(0, insAt), ...newSlice, ...dLines.slice(insAt)].join(eol);
-          return { ok: true, merged, hadLocalChanges: true };
-        }
-      }
-    }
-    return { ok: false };
-  }
+  const { tryThreeWayMerge } = window.PaperPaneSessionState;
 
   async function fetchBlobUrl(url) {
     const resp = await getFetcher()(url, { method: 'GET' });
@@ -637,358 +288,35 @@
     }
   }
 
-  let agentModelSelectSeq = 0;
-
   function isVscodeHost() {
     return (state.hostMode === 'vscode' || window.__WORD_PREVIEW_HOST__ === 'vscode')
       && Boolean(window.parent && window.parent !== window);
   }
 
-  function getSavedAgentModelId() {
-    try {
-      const v = String(localStorage.getItem('wp_agent_model') || '').trim();
-      return v || '';
-    } catch { return ''; }
-  }
-
-  function saveAgentModelIdLocal(modelId) {
-    try { localStorage.setItem('wp_agent_model', String(modelId || 'inherit').trim() || 'inherit'); } catch {}
-  }
-
-  function shortenModelLabel(raw) {
-    const s = String(raw || '').trim();
-    if (!s || s === 'inherit') return '模型';
-    return s.length > 16 ? `${s.slice(0, 15)}…` : s;
-  }
-
-  function getMergedAgentModels() {
-    const fallbackInherit = {
-      id: 'inherit', label: '跟随主对话', shortLabel: '模型',
-      group: 'default', desc: '不强制覆盖，沿用当前对话模型', removable: false,
-    };
-    const backend = Array.isArray(state.agentModels) ? state.agentModels : [];
-    const seen = new Set();
-    let inheritItem = null;
-    const hostItems = [];
-    const restItems = [];
-
-    for (const raw of backend) {
-      if (!raw || typeof raw !== 'object') continue;
-      const id = String(raw.id || '').trim();
-      if (!id) continue;
-      if (id === 'inherit') {
-        if (!inheritItem) inheritItem = { ...fallbackInherit, ...raw, id: 'inherit', removable: false };
-      } else if (String(raw.group || '').toLowerCase() === 'host') {
-        if (!seen.has(id)) { seen.add(id); hostItems.push({ ...raw, id }); }
-      }
-    }
-    for (const hm of (Array.isArray(state.hostAgentModels) ? state.hostAgentModels : [])) {
-      if (!hm || typeof hm !== 'object') continue;
-      const id = String(hm.id || '').trim();
-      if (!id || id === 'inherit' || seen.has(id)) continue;
-      seen.add(id);
-      const label = String(hm.name || id).trim();
-      const descParts = [hm.vendor, hm.family, hm.maxInputTokens ? `${Math.round(Number(hm.maxInputTokens) / 1000)}k` : ''].filter(Boolean);
-      hostItems.push({
-        id,
-        label,
-        shortLabel: shortenModelLabel(label),
-        group: 'host',
-        desc: descParts.join(' · ') || 'VS Code 宿主实时模型',
-        removable: false,
-      });
-    }
-    for (const raw of backend) {
-      if (!raw || typeof raw !== 'object') continue;
-      const id = String(raw.id || '').trim();
-      if (!id || id === 'inherit' || seen.has(id)) continue;
-      seen.add(id);
-      restItems.push({ ...raw, id });
-    }
-    return [inheritItem || fallbackInherit, ...hostItems, ...restItems];
-  }
-
-  function getSelectedModelInfo() {
-    const id = String(state.agentModelId || 'inherit').trim() || 'inherit';
-    const merged = getMergedAgentModels();
-    const hit = merged.find((m) => m.id === id);
-    if (hit) {
-      return {
-        id: hit.id,
-        label: hit.label || hit.id,
-        shortLabel: hit.id === 'inherit' ? '模型' : (hit.shortLabel || shortenModelLabel(hit.label || hit.id)),
-      };
-    }
-    return { id, label: id, shortLabel: shortenModelLabel(id) };
-  }
-
-  function getAgentModelsMetaText() {
-    const hm = state.hostModelsMeta;
-    const hostCount = Array.isArray(state.hostAgentModels) ? state.hostAgentModels.length : 0;
-    if (hm && hm.available && hostCount > 0) {
-      const src = hm.source || 'vscode.lm';
-      return `${src} · ${hostCount} 个实时`;
-    }
-    if (state.agentModelsMeta) return state.agentModelsMeta;
-    return state.agentModelsLive ? '已实时刷新' : '内置档位';
-  }
-
-  function positionAgentModelPopover() {
-    const pop = $('agentModelPopover');
-    const btn = $('btnAgentModel');
-    if (!pop || !btn || pop.classList.contains('hidden')) return;
-    const rect = btn.getBoundingClientRect();
-    const popW = Math.min(268, Math.max(220, window.innerWidth - 16));
-    let left = rect.right - popW;
-    if (left < 8) left = 8;
-    if (left + popW > window.innerWidth - 8) left = Math.max(8, window.innerWidth - popW - 8);
-    const top = Math.min(Math.max(8, rect.bottom + 6), Math.max(8, window.innerHeight - 180));
-    pop.style.left = `${Math.round(left)}px`;
-    pop.style.right = 'auto';
-    pop.style.top = `${Math.round(top)}px`;
-    pop.style.maxHeight = `${Math.max(180, Math.min(410, window.innerHeight - top - 12))}px`;
-  }
-
-  function scrollSelectedAgentModelIntoView() {
-    const listEl = $('agentModelList');
-    if (!listEl) return;
-    const sel = listEl.querySelector('.am-item.is-selected');
-    if (sel && typeof sel.scrollIntoView === 'function') {
-      sel.scrollIntoView({ block: 'nearest' });
-    }
-  }
-
-  function closeAgentModelPopover(restoreFocus = false) {
-    const pop = $('agentModelPopover');
-    const btn = $('btnAgentModel');
-    const wasOpen = Boolean(pop && !pop.classList.contains('hidden'));
-    const hadFocus = Boolean(
-      (pop && document.activeElement && pop.contains(document.activeElement))
-      || (btn && document.activeElement === btn)
-    );
-    if (pop) pop.classList.add('hidden');
-    if (btn) {
-      btn.classList.remove('is-open');
-      btn.setAttribute('aria-expanded', 'false');
-      if (restoreFocus && wasOpen && hadFocus) btn.focus();
-    }
-  }
-
-  const AGENT_MODEL_GROUPS = {
-    host: { order: 1, title: '宿主实时模型' },
-    tier: { order: 2, title: '标准档位' },
-    standard: { order: 2, title: '标准档位' },
-    builtin: { order: 2, title: '标准档位' },
-    preset: { order: 2, title: '标准档位' },
-    default: { order: 2, title: '标准档位' },
-    detected: { order: 3, title: '本机检测' },
-    local: { order: 3, title: '本机检测' },
-    cli: { order: 3, title: '本机检测' },
-    codex: { order: 1, title: 'Codex 可用模型' },
-    custom: { order: 4, title: '自定义模型' },
-  };
-
-  function renderAgentModelUi() {
-    const merged = getMergedAgentModels();
-    const cur = getSelectedModelInfo();
-    const metaText = state.agentModelsLoading ? '正在实时拉取…' : getAgentModelsMetaText();
-    const lbl = $('agentModelLabel');
-    const btn = $('btnAgentModel');
-    const metaEl = $('agentModelMeta');
-    const refreshBtn = $('btnRefreshAgentModels');
-    const listEl = $('agentModelList');
-
-    if (lbl) lbl.textContent = cur.id === 'inherit' ? '模型' : (cur.shortLabel || '模型');
-    if (btn) {
-      btn.classList.toggle('is-custom', cur.id !== 'inherit');
-      btn.title = `子代理模型：${cur.label}（${cur.id}）· 点击切换或实时拉取`;
-    }
-    if (metaEl) metaEl.textContent = metaText;
-    if (refreshBtn) refreshBtn.classList.toggle('is-spinning', Boolean(state.agentModelsLoading));
-
-    if (listEl) {
-      while (listEl.firstChild) listEl.removeChild(listEl.firstChild);
-      const buckets = new Map();
-      const topItems = [];
-      for (const item of merged) {
-        if (item.id === 'inherit') { topItems.push(item); continue; }
-        const gKey = String(item.group || 'tier').trim().toLowerCase();
-        const gMeta = AGENT_MODEL_GROUPS[gKey] || { order: 5, title: item.group || '其他模型' };
-        const bKey = `${gMeta.order}:${gMeta.title}`;
-        if (!buckets.has(bKey)) buckets.set(bKey, { order: gMeta.order, title: gMeta.title, items: [] });
-        buckets.get(bKey).items.push(item);
-      }
-      const appendItemRow = (item) => {
-        const isSel = item.id === cur.id;
-        const row = document.createElement('div');
-        row.className = 'am-item-row';
-        const optBtn = document.createElement('button');
-        optBtn.type = 'button';
-        optBtn.className = `am-item${isSel ? ' is-selected' : ''}`;
-        optBtn.setAttribute('role', 'radio');
-        optBtn.setAttribute('aria-checked', isSel ? 'true' : 'false');
-        optBtn.title = `${item.label || item.id} (${item.id})`;
-        const main = document.createElement('span');
-        main.className = 'am-item-main';
-        const nameEl = document.createElement('span');
-        nameEl.className = 'am-item-name';
-        nameEl.textContent = item.label || item.id;
-        main.appendChild(nameEl);
-        const subText = item.desc || (item.label && item.label !== item.id ? item.id : '');
-        if (subText) {
-          const descEl = document.createElement('span');
-          descEl.className = 'am-item-desc';
-          descEl.textContent = subText;
-          main.appendChild(descEl);
-        }
-        const chk = document.createElement('span');
-        chk.className = 'am-item-check';
-        chk.setAttribute('aria-hidden', 'true');
-        chk.textContent = isSel ? '✓' : '';
-        optBtn.appendChild(main);
-        optBtn.appendChild(chk);
-        optBtn.onclick = () => selectAgentModel(item.id, { closeAfter: true });
-        row.appendChild(optBtn);
-        if (item.id !== 'inherit' && (item.removable || String(item.group || '').toLowerCase() === 'custom')) {
-          const delBtn = document.createElement('button');
-          delBtn.type = 'button';
-          delBtn.className = 'am-del-btn';
-          delBtn.title = `移除自定义模型 ${item.id}`;
-          delBtn.setAttribute('aria-label', `移除自定义模型 ${item.id}`);
-          delBtn.textContent = '×';
-          delBtn.onclick = (ev) => { ev.stopPropagation(); removeCustomAgentModel(item.id); };
-          row.appendChild(delBtn);
-        }
-        listEl.appendChild(row);
-      };
-      for (const item of topItems) appendItemRow(item);
-      for (const b of Array.from(buckets.values()).sort((a, b) => a.order - b.order)) {
-        const hdr = document.createElement('div');
-        hdr.className = 'am-group-label';
-        hdr.textContent = b.title;
-        listEl.appendChild(hdr);
-        for (const item of b.items) appendItemRow(item);
-      }
-    }
-    if (reviewQueue && typeof reviewQueue.setAgentModels === 'function') {
-      reviewQueue.setAgentModels(merged, cur.id, metaText);
-    }
-    if (reviewQueue && typeof reviewQueue.setModelsRefreshing === 'function') {
-      reviewQueue.setModelsRefreshing(state.agentModelsLoading);
-    }
-  }
-
-  function isHostOnlyModel(modelId) {
-    const id = String(modelId || '').trim();
-    if (!id || id === 'inherit') return false;
-    const inBackend = Array.isArray(state.agentModels) && state.agentModels.some((m) => m && m.id === id);
-    if (inBackend) return false;
-    return Array.isArray(state.hostAgentModels) && state.hostAgentModels.some((m) => m && String(m.id || '').trim() === id);
-  }
-
-  async function loadAgentModels({ refresh = false, silent = true } = {}) {
-    const seqAtStart = agentModelSelectSeq;
-    state.agentModelsLoading = true;
-    renderAgentModelUi();
-    if (isVscodeHost()) {
-      postToHostParent({ type: 'mdwp:request-models', refresh: Boolean(refresh) });
-    }
-    try {
-      const qs = new URLSearchParams();
-      if (refresh) qs.set('refresh', '1');
-      if (isCodexAppHost()) qs.set('host', 'codex-app');
-      const url = qs.toString() ? `/api/agent/models?${qs.toString()}` : '/api/agent/models';
-      const res = await api(url);
-      if (Array.isArray(res.models)) state.agentModels = res.models;
-      state.agentModelsLive = Boolean(res.live);
-      state.agentModelsMeta = String(res.sourceLabel || '').trim();
-      if (seqAtStart === agentModelSelectSeq && typeof res.selectedModel === 'string' && res.selectedModel.trim()) {
-        state.agentModelId = res.selectedModel.trim();
-        saveAgentModelIdLocal(state.agentModelId);
-      }
-      if (!silent) toast(`已刷新可用模型列表（${getMergedAgentModels().length} 项）`);
-    } catch (err) {
-      if (!silent) toast(`拉取模型列表失败: ${err.message}`, true);
-    } finally {
-      state.agentModelsLoading = false;
-      renderAgentModelUi();
-    }
-  }
-
-  async function selectAgentModel(modelId, { closeAfter = false } = {}) {
-    const id = String(modelId || 'inherit').trim() || 'inherit';
-    const mySeq = ++agentModelSelectSeq;
-    const hostProvided = isHostOnlyModel(id);
-    state.agentModelId = id;
-    saveAgentModelIdLocal(id);
-    renderAgentModelUi();
-    if (closeAfter) closeAgentModelPopover(false);
-    try {
-      const body = { modelId: id, hostProvided };
-      if (isCodexAppHost()) body.host = 'codex-app';
-      const res = await api('/api/agent/models/select', { method: 'POST', body });
-      if (mySeq !== agentModelSelectSeq) return;
-      if (Array.isArray(res.models)) state.agentModels = res.models;
-      if (typeof res.selectedModel === 'string' && res.selectedModel.trim()) {
-        state.agentModelId = res.selectedModel.trim();
-        saveAgentModelIdLocal(state.agentModelId);
-      }
-      renderAgentModelUi();
-    } catch (err) {
-      toast(`保存模型偏好失败（已本地暂存）: ${err.message}`, true);
-    }
-  }
-
-  async function addCustomAgentModel(rawId) {
-    const id = String(rawId || '').trim();
-    if (!id) { toast('请输入自定义模型 ID', true); return; }
-    if (!/^[A-Za-z0-9][A-Za-z0-9 ._()/:+-]{0,119}$/.test(id)) {
-      toast('非法模型 ID（须以字母或数字开头，长度 ≤ 120，禁止引号与控制字符）', true);
-      return;
-    }
-    const mySeq = ++agentModelSelectSeq;
-    try {
-      const body = { action: 'add', modelId: id, select: true };
-      if (isCodexAppHost()) body.host = 'codex-app';
-      const res = await api('/api/agent/models/custom', {
-        method: 'POST',
-        body,
-      });
-      if (mySeq !== agentModelSelectSeq) return;
-      if (Array.isArray(res.models)) state.agentModels = res.models;
-      state.agentModelId = String(res.selectedModel || id).trim() || id;
-      saveAgentModelIdLocal(state.agentModelId);
-      const inp = $('customModelInput');
-      if (inp) inp.value = '';
-      renderAgentModelUi();
-      scrollSelectedAgentModelIntoView();
-      toast(`已添加并选中自定义模型：${state.agentModelId}`);
-    } catch (err) {
-      toast(`添加自定义模型失败: ${err.message}`, true);
-    }
-  }
-
-  async function removeCustomAgentModel(modelId) {
-    const id = String(modelId || '').trim();
-    if (!id) return;
-    const mySeq = ++agentModelSelectSeq;
-    try {
-      const body = { action: 'remove', modelId: id };
-      if (isCodexAppHost()) body.host = 'codex-app';
-      const res = await api('/api/agent/models/custom', {
-        method: 'POST',
-        body,
-      });
-      if (mySeq !== agentModelSelectSeq) return;
-      if (Array.isArray(res.models)) state.agentModels = res.models;
-      state.agentModelId = String(res.selectedModel || (state.agentModelId === id ? 'inherit' : state.agentModelId)).trim() || 'inherit';
-      saveAgentModelIdLocal(state.agentModelId);
-      renderAgentModelUi();
-      toast(`已移除自定义模型：${id}`);
-    } catch (err) {
-      toast(`移除自定义模型失败: ${err.message}`, true);
-    }
-  }
+  const agentModelsUi = window.PaperPaneAgentModelsUI.createAgentModelsUi({
+    state,
+    getEl: $,
+    api,
+    toast,
+    isVscodeHost,
+    isCodexAppHost,
+    postToHostParent,
+    closeMoreMenu,
+    getReviewQueue: () => reviewQueue,
+    getOutlineRail: () => outlineRail,
+  });
+  const {
+    getSavedAgentModelId,
+    saveAgentModelIdLocal,
+    getSelectedModelInfo,
+    closeAgentModelPopover,
+    renderAgentModelUi,
+    loadAgentModels,
+    selectAgentModel,
+    addCustomAgentModel,
+    removeCustomAgentModel,
+    bindAgentModelEvents,
+  } = agentModelsUi;
 
   function syncDocxUiBar() {
     const isDocx = state.docKind === 'docx';
@@ -1009,186 +337,36 @@
     }
   }
 
-  let readingScrollState = { filePath: '', ratio: 0, paperTop: 0, editTop: 0, previewTop: 0, lastSource: 'paper' };
   let previewRenderSeq = 0;
   let activePreviewScrollCleanup = null;
-  const SCROLL_PERSIST_MAX_AGE_MS = 6 * 60 * 60 * 1000;
-  let scrollPersistTimer = null;
 
-  function scrollPersistKey(p) { return `wp_scroll_v1::${String(p || '').toLowerCase()}`; }
-
-  function savePersistedScroll(path = state.filePath) {
-    const target = String(path || state.filePath || '').trim();
-    if (!state.filePath || !target) return;
-    if (state.mode !== 'paper' && state.mode !== 'edit') return;
-    clearTimeout(scrollPersistTimer);
-    scrollPersistTimer = null;
-    const sc = $('paperCanvas');
-    let anchorSnap = null;
-    if (state.mode === 'paper' && paperEditor && typeof paperEditor.getViewportAnchor === 'function') {
-      try { anchorSnap = paperEditor.getViewportAnchor() || null; } catch {}
-    }
-    const rawPaperTop = sc && Number.isFinite(sc.scrollTop) ? Math.max(0, sc.scrollTop) : 0;
-    const scrollTop = state.mode === 'paper'
-      ? rawPaperTop
-      : (rawPaperTop || (isSameFilePath(readingScrollState.filePath, target) && Number.isFinite(readingScrollState.paperTop) ? Math.max(0, readingScrollState.paperTop) : 0));
-    const ed = $('mdEditor');
-    const editTop = ed && Number.isFinite(ed.scrollTop) ? Math.max(0, ed.scrollTop) : 0;
-    const payload = JSON.stringify({
-      filePath: target,
-      mode: state.mode,
-      anchorSnap,
-      scrollTop,
-      editTop,
-      savedAt: Date.now(),
-    });
-    try { sessionStorage.setItem(scrollPersistKey(target), payload); } catch {}
-    try { localStorage.setItem(scrollPersistKey(target), payload); } catch {}
-  }
-
-  function loadPersistedScroll(path) {
-    const target = String(path || '').trim();
-    if (!target) return null;
-    try {
-      const key = scrollPersistKey(target);
-      let raw = '';
-      try { raw = sessionStorage.getItem(key) || ''; } catch {}
-      if (!raw) { try { raw = localStorage.getItem(key) || ''; } catch {} }
-      if (!raw) return null;
-      const parsed = JSON.parse(raw);
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
-      if (parsed.filePath && !isSameFilePath(parsed.filePath, target)) return null;
-      if (typeof parsed.savedAt !== 'number' || !Number.isFinite(parsed.savedAt)) return null;
-      if (Date.now() - parsed.savedAt > SCROLL_PERSIST_MAX_AGE_MS) {
-        try { sessionStorage.removeItem(key); } catch {}
-        try { localStorage.removeItem(key); } catch {}
-        return null;
+  const sessionState = window.PaperPaneSessionState.createSessionState({
+    state,
+    getEl: $,
+    getPaperEditor: () => paperEditor,
+    isSameFilePath,
+    setMode: (mode) => setMode(mode),
+    onResetPreview: () => {
+      ++previewRenderSeq;
+      if (activePreviewScrollCleanup) {
+        activePreviewScrollCleanup();
+        activePreviewScrollCleanup = null;
       }
-      const scrollTop = (typeof parsed.scrollTop === 'number' && Number.isFinite(parsed.scrollTop) && parsed.scrollTop >= 0)
-        ? parsed.scrollTop
-        : 0;
-      const editTop = (typeof parsed.editTop === 'number' && Number.isFinite(parsed.editTop) && parsed.editTop >= 0)
-        ? parsed.editTop
-        : 0;
-      const mode = parsed.mode === 'edit' || parsed.mode === 'paper' ? parsed.mode : '';
-      let anchorSnap = null;
-      if (parsed.anchorSnap && typeof parsed.anchorSnap === 'object' && !Array.isArray(parsed.anchorSnap)) {
-        if (!parsed.anchorSnap.filePath || isSameFilePath(parsed.anchorSnap.filePath, target)) {
-          anchorSnap = parsed.anchorSnap;
-        }
-      }
-      return { filePath: parsed.filePath || target, mode, anchorSnap, scrollTop, editTop, savedAt: parsed.savedAt };
-    } catch {
-      return null;
-    }
-  }
-
-  function clearPersistedScroll(path = state.filePath) {
-    clearTimeout(scrollPersistTimer);
-    scrollPersistTimer = null;
-    const target = String(path || '').trim();
-    if (!target) return;
-    try { sessionStorage.removeItem(scrollPersistKey(target)); } catch {}
-    try { localStorage.removeItem(scrollPersistKey(target)); } catch {}
-  }
-
-  function schedulePersistedScrollSave(delay = 250) {
-    if (!state.filePath || state.mode !== 'paper') return;
-    const scheduledPath = state.filePath;
-    clearTimeout(scrollPersistTimer);
-    scrollPersistTimer = setTimeout(() => {
-      scrollPersistTimer = null;
-      if (!state.filePath || state.mode !== 'paper' || !isSameFilePath(scheduledPath, state.filePath)) return;
-      savePersistedScroll(scheduledPath);
-    }, delay);
-  }
-
-  function restorePersistedScrollForFile(filePath) {
-    if (!filePath) return false;
-    const saved = loadPersistedScroll(filePath);
-    if (!saved) return false;
-    if (saved.mode === 'edit' && state.docKind !== 'docx') {
-      if (state.mode !== 'edit') setMode('edit');
-      const ed = $('mdEditor');
-      if (ed && Number.isFinite(saved.editTop) && saved.editTop > 0) ed.scrollTop = saved.editTop;
-      readingScrollState.filePath = filePath;
-      readingScrollState.editTop = saved.editTop || 0;
-      readingScrollState.paperTop = saved.scrollTop || 0;
-      readingScrollState.lastSource = 'edit';
-      return true;
-    }
-    if (state.mode !== 'paper') return false;
-    let restored = false;
-    const snap = saved.anchorSnap && (!saved.anchorSnap.filePath || isSameFilePath(saved.anchorSnap.filePath, filePath))
-      ? (saved.anchorSnap.filePath === filePath ? saved.anchorSnap : { ...saved.anchorSnap, filePath })
-      : null;
-    if (snap && paperEditor && typeof paperEditor.restoreViewportAnchor === 'function') {
-      try {
-        restored = Boolean(paperEditor.restoreViewportAnchor(snap, { keepLockMs: 4000 }));
-      } catch {}
-    }
-    const sc = $('paperCanvas');
-    if (!restored && sc && Number.isFinite(saved.scrollTop) && saved.scrollTop > 0) {
-      sc.scrollTop = saved.scrollTop;
-      restored = true;
-    }
-    if (sc) {
-      const curTop = Math.max(0, Number(sc.scrollTop) || 0);
-      const maxSc = Math.max(0, sc.scrollHeight - sc.clientHeight);
-      readingScrollState.filePath = filePath;
-      readingScrollState.paperTop = curTop;
-      readingScrollState.ratio = maxSc > 0 ? Math.max(0, Math.min(1, curTop / maxSc)) : 0;
-      readingScrollState.lastSource = 'paper';
-    }
-    return restored;
-  }
-
-  function resetReadingScrollState(nextPath = '', resetDom = false) {
-    ++previewRenderSeq;
-    clearTimeout(scrollPersistTimer);
-    scrollPersistTimer = null;
-    if (activePreviewScrollCleanup) { activePreviewScrollCleanup(); activePreviewScrollCleanup = null; }
-    readingScrollState = { filePath: nextPath || '', ratio: 0, paperTop: 0, editTop: 0, previewTop: 0, lastSource: 'paper' };
-    if (resetDom) {
-      if ($('paperCanvas')) $('paperCanvas').scrollTop = 0;
-      if ($('mdEditor')) $('mdEditor').scrollTop = 0;
-      if ($('pagesContainer')) $('pagesContainer').scrollTop = 0;
-    }
-  }
-
-  function captureContainerScroll(modeKey) {
-    if (!state.filePath) return;
-    if (modeKey === 'paper') {
-      const sc = $('paperCanvas');
-      if (!sc) return;
-      const maxSc = sc.scrollHeight - sc.clientHeight;
-      const sameFile = isSameFilePath(readingScrollState.filePath, state.filePath);
-      readingScrollState.filePath = state.filePath;
-      if (maxSc > 0 && (!sameFile || readingScrollState.lastSource === 'paper' || Math.abs(sc.scrollTop - readingScrollState.paperTop) > 24)) {
-        readingScrollState.ratio = Math.max(0, Math.min(1, sc.scrollTop / maxSc));
-        readingScrollState.lastSource = 'paper';
-      }
-      readingScrollState.paperTop = sc.scrollTop;
-    } else if (modeKey === 'edit') {
-      const ed = $('mdEditor');
-      if (!ed || !isSameFilePath(readingScrollState.filePath, state.filePath)) return;
-      const maxEd = ed.scrollHeight - ed.clientHeight;
-      if (Math.abs(ed.scrollTop - readingScrollState.editTop) > 24 && maxEd > 0) {
-        readingScrollState.ratio = Math.max(0, Math.min(1, ed.scrollTop / maxEd));
-        readingScrollState.lastSource = 'edit';
-      }
-      readingScrollState.editTop = ed.scrollTop;
-    } else if (modeKey === 'preview') {
-      const pv = $('pagesContainer');
-      if (!pv || state.rendering || !pv.querySelector('.page-card') || !isSameFilePath(readingScrollState.filePath, state.filePath)) return;
-      const maxPv = pv.scrollHeight - pv.clientHeight;
-      if (Math.abs(pv.scrollTop - readingScrollState.previewTop) > 24 && maxPv > 0) {
-        readingScrollState.ratio = Math.max(0, Math.min(1, pv.scrollTop / maxPv));
-        readingScrollState.lastSource = 'preview';
-      }
-      readingScrollState.previewTop = pv.scrollTop;
-    }
-  }
+    },
+  });
+  const {
+    readingScrollState,
+    savePersistedScroll,
+    clearPersistedScroll,
+    schedulePersistedScrollSave,
+    restorePersistedScrollForFile,
+    resetReadingScrollState,
+    captureContainerScroll,
+    draftKey,
+    saveShadowDraft,
+    clearShadowDraft,
+    restoreEol,
+  } = sessionState;
 
   function setMode(mode) {
     const prevMode = state.mode;
@@ -1263,9 +441,7 @@
       else outlineRail.clear();
     }
     if (mode !== 'paper') {
-      activePaperSelection = '';
-      activeSelectionBlock = null;
-      lastViewportBlockIdx = -1;
+      resetContextSelection({ keepEditingBlock: true });
     }
     if (prevMode !== mode) emitCodexContextUpdate();
     else scheduleContextSync(180);
@@ -1300,27 +476,6 @@
   let lastSavedContent = '';
   let fileSessionSeq = 0;
   let localOpenSeq = 0;
-
-  function draftKey(p) { return `wp_draft_v1::${String(p || '').toLowerCase()}`; }
-
-  function saveShadowDraft(content) {
-    if (!state.filePath) return;
-    try {
-      localStorage.setItem(draftKey(state.filePath), JSON.stringify({
-        content, baseHash: state.contentHash || '', savedAt: Date.now(),
-      }));
-    } catch {}
-  }
-
-  function clearShadowDraft(p = state.filePath) {
-    if (!p) return;
-    try { localStorage.removeItem(draftKey(p)); } catch {}
-  }
-
-  function restoreEol(text) {
-    const norm = String(text ?? '').replace(/\r\n/g, '\n');
-    return state.eol === '\r\n' ? norm.replace(/\n/g, '\r\n') : norm;
-  }
 
   function getLiveFullText() {
     if (state.mode === 'paper' && paperEditor) {
@@ -1443,10 +598,7 @@
     state.figureTagItems = [];
     state.blockTags = {};
     state.proposals = [];
-    activePaperSelection = '';
-    activeSelectionBlock = null;
-    lastViewportBlockIdx = -1;
-    lastEditingBlockIdx = -1;
+    resetContextSelection();
     applyBookmarkState(null);
     state.eol = content.includes('\r\n') ? '\r\n' : '\n';
     state.mtimeMs = data.mtimeMs;
@@ -1559,10 +711,7 @@
     state.figureTagItems = [];
     state.blockTags = {};
     state.proposals = [];
-    activePaperSelection = '';
-    activeSelectionBlock = null;
-    lastViewportBlockIdx = -1;
-    lastEditingBlockIdx = -1;
+    resetContextSelection();
     state.bookmark = null;
     state.mtimeMs = 0;
     state.contentHash = '';
@@ -3159,57 +2308,7 @@
       }, true);
     }
 
-    if ($('btnAgentModel')) {
-      $('btnAgentModel').onclick = (e) => {
-        e.stopPropagation();
-        const pop = $('agentModelPopover');
-        if (!pop) return;
-        const willOpen = pop.classList.contains('hidden');
-        if (willOpen) {
-          closeMoreMenu();
-          if (outlineRail) outlineRail.closeAll();
-          if (reviewQueue) reviewQueue.close();
-          pop.classList.remove('hidden');
-          $('btnAgentModel').classList.add('is-open');
-          $('btnAgentModel').setAttribute('aria-expanded', 'true');
-          positionAgentModelPopover();
-          scrollSelectedAgentModelIntoView();
-          loadAgentModels({ refresh: true, silent: true }).then(() => {
-            if (!pop.classList.contains('hidden')) scrollSelectedAgentModelIntoView();
-          }).catch(() => {});
-        } else {
-          closeAgentModelPopover();
-        }
-      };
-      document.addEventListener('pointerdown', (e) => {
-        const pop = $('agentModelPopover');
-        const btn = $('btnAgentModel');
-        if (!pop || pop.classList.contains('hidden')) return;
-        if (pop.contains(e.target) || (btn && btn.contains(e.target))) return;
-        closeAgentModelPopover();
-      }, true);
-      window.addEventListener('resize', () => positionAgentModelPopover());
-    }
-    if ($('btnRefreshAgentModels')) {
-      $('btnRefreshAgentModels').onclick = (e) => {
-        e.stopPropagation();
-        loadAgentModels({ refresh: true, silent: false }).catch(() => {});
-      };
-    }
-    if ($('btnAddCustomModel')) {
-      $('btnAddCustomModel').onclick = () => {
-        const inp = $('customModelInput');
-        addCustomAgentModel(inp ? inp.value : '');
-      };
-    }
-    if ($('customModelInput')) {
-      $('customModelInput').addEventListener('keydown', (e) => {
-        if (e.key === 'Enter') {
-          e.preventDefault();
-          addCustomAgentModel(e.target.value);
-        }
-      });
-    }
+    bindAgentModelEvents();
 
     const openPathInputValue = async (rawVal) => {
       const cleaned = String(rawVal ?? $('filePathInput').value ?? '')
@@ -3305,14 +2404,7 @@
       const checkViewportContextOnScroll = () => {
         scrollContextTimer = null;
         lastScrollContextCheckAt = Date.now();
-        if (!state.filePath || state.mode !== 'paper') return;
-        if (!paperEditor || typeof paperEditor.getViewportBlockContext !== 'function') return;
-        const vb = paperEditor.getViewportBlockContext();
-        const nextIdx = vb ? vb.idx : -1;
-        if (nextIdx !== lastViewportBlockIdx) {
-          lastViewportBlockIdx = nextIdx;
-          scheduleContextSync(180);
-        }
+        syncViewportBlockOnScroll();
       };
       $('paperCanvas').addEventListener('scroll', () => {
         if (state.filePath && state.mode === 'paper') {
@@ -3766,10 +2858,7 @@
         state.figureTagItems = [];
         state.blockTags = {};
         state.proposals = [];
-        activePaperSelection = '';
-        activeSelectionBlock = null;
-        lastViewportBlockIdx = -1;
-        lastEditingBlockIdx = -1;
+        resetContextSelection();
         applyBookmarkState(null);
         state.contentHash = '';
         state.assetsStamp = '';
@@ -4875,11 +3964,7 @@
         loadProposalsForFile(state.filePath).catch(() => {});
         loadBookmarkForFile(state.filePath).catch(() => {});
       } else if (msg.type === 'mdwp:dispatch-result' && msg.requestId) {
-        const done = pendingCodexDispatches.get(msg.requestId);
-        if (done) {
-          pendingCodexDispatches.delete(msg.requestId);
-          done(msg);
-        }
+        resolveCodexDispatchResult(msg);
       } else if (msg.type === 'mdwp:codex-host-context') {
         if (msg.theme === 'dark' || msg.theme === 'light') {
           document.documentElement.dataset.theme = msg.theme;

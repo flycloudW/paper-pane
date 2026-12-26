@@ -2,22 +2,9 @@ import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { listCoreLibFiles } from './asset-manifest.mjs';
 
 export const HOT_RELOAD_EXIT_CODE = 75;
-
-const CORE_LIB_WATCH_FILES = [
-  'env.mjs',
-  'bridge.mjs',
-  'figure-tags.mjs',
-  'block-tags.mjs',
-  'bookmarks.mjs',
-  'proposals.mjs',
-  'proposal-cli.mjs',
-  'history.mjs',
-  'runtime-registry.mjs',
-  'agent-models.mjs',
-  'hot-reload.mjs',
-];
 
 export function listBackendWatchFiles(coreDir, extraFiles = []) {
   const base = resolve(String(coreDir || ''));
@@ -33,8 +20,8 @@ export function listBackendWatchFiles(coreDir, extraFiles = []) {
     out.push(abs);
   };
   add(join(base, 'server.mjs'));
-  for (const name of CORE_LIB_WATCH_FILES) {
-    add(join(base, 'lib', name));
+  for (const abs of listCoreLibFiles(base)) {
+    add(abs);
   }
   if (Array.isArray(extraFiles)) {
     for (const extra of extraFiles) add(extra);

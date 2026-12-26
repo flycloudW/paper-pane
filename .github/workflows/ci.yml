@@ -37,7 +37,7 @@ jobs:
       - name: Syntax check
         run: |
           npm run test:check
-          python -m py_compile core/engine/format_builder.py core/engine/render_word.py core/engine/docx_bridge.py core/engine/latex_template.py
+          python -m compileall -q core/engine
       - name: Build standalone VSIX
         run: npm run build:vsix
       - name: Run cross-platform composite test suite

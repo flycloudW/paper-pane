@@ -1,14 +1,16 @@
-import { execFile, spawn } from 'node:child_process';
-import { createHash, timingSafeEqual } from 'node:crypto';
+import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { createServer } from 'node:http';
-import { homedir } from 'node:os';
-import { basename, delimiter, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createActiveContextStore } from './lib/active-context.mjs';
 import {
-  AGENT_MODEL_ID_RE, discoverAgentModels, discoverCodexWorkspaceRoots, loadAgentModelConfig,
+  discoverAgentModels, discoverCodexWorkspaceRoots, loadAgentModelConfig,
   mutateCustomAgentModel, selectAgentModel,
 } from './lib/agent-models.mjs';
+import { handleSidecarAgentApi, isAgyAgentReady as isAgyAgentHostReady } from './lib/agy-agent-api.mjs';
+import { UI_STATIC_FILES, listEnginePyFiles, listPublicWatchFiles } from './lib/asset-manifest.mjs';
 import { computeBlockAnchor, listBlockTags, normalizeBlockRaw, upsertBlockTag } from './lib/block-tags.mjs';
 import { clearBookmark, getBookmark, setBookmark } from './lib/bookmarks.mjs';
 import { createBridge, extractMarkdownImageRefs, resolveResourceCandidate } from './lib/bridge.mjs';
@@ -17,30 +19,17 @@ import { assertDocPath, assertTextPath, cleanAssetRelPath, isDocxPath, listFigur
 import { createHistoryStore, saveHistorySettingsToState } from './lib/history.mjs';
 import { HOT_RELOAD_EXIT_CODE, listBackendWatchFiles, startBackendWatcher } from './lib/hot-reload.mjs';
 import {
+  isAllowedHost, isAllowedOrigin, isLoopbackHostName,
+  loadPreloadJs, readJson, sendJson, verifyToken,
+} from './lib/http-helpers.mjs';
+import { assertNoUnsafePath, assertOutsideDataDir as assertOutsideDataDirBase, resolveRealWithParent } from './lib/path-guard.mjs';
+import {
   appendProposalFeedback, cleanupStaleTagsForDocument, cleanupSupersededTags,
   cleanupTagAfterProposalRemoved, clearStaleProposals, collectLiveDocxSignatures,
   collectLiveTextBlockSignatures, getProposalById, listProposals, locateAndSpliceTextBlock,
   markProposalStatus, readStagedImage, rejectProposal, submitProposal,
 } from './lib/proposals.mjs';
 import { clearRuntimeInfo, writeRuntimeInfo } from './lib/runtime-registry.mjs';
-
-const STATIC_FILES = {
-  '/': { file: 'index.html', type: 'text/html; charset=utf-8' },
-  '/index.html': { file: 'index.html', type: 'text/html; charset=utf-8' },
-  '/styles.css': { file: 'styles.css', type: 'text/css; charset=utf-8' },
-  '/onboarding.css': { file: 'onboarding.css', type: 'text/css; charset=utf-8' },
-  '/onboarding.js': { file: 'onboarding.js', type: 'application/javascript; charset=utf-8' },
-  '/outline-rail.css': { file: 'outline-rail.css', type: 'text/css; charset=utf-8' },
-  '/outline-rail.js': { file: 'outline-rail.js', type: 'application/javascript; charset=utf-8' },
-  '/tex-parser.js': { file: 'tex-parser.js', type: 'application/javascript; charset=utf-8' },
-  '/paper-editor.js': { file: 'paper-editor.js', type: 'application/javascript; charset=utf-8' },
-  '/image-lightbox.js': { file: 'image-lightbox.js', type: 'application/javascript; charset=utf-8' },
-  '/history-panel.js': { file: 'history-panel.js', type: 'application/javascript; charset=utf-8' },
-  '/review-queue.js': { file: 'review-queue.js', type: 'application/javascript; charset=utf-8' },
-  '/wysiwyg-block.js': { file: 'wysiwyg-block.js', type: 'application/javascript; charset=utf-8' },
-  '/format-checker.js': { file: 'format-checker.js', type: 'application/javascript; charset=utf-8' },
-  '/app.js': { file: 'app.js', type: 'application/javascript; charset=utf-8' },
-};
 
 const ASSET_MIME = {
   '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg',
@@ -49,33 +38,21 @@ const ASSET_MIME = {
   '.css': 'text/css; charset=utf-8', '.woff2': 'font/woff2', '.woff': 'font/woff', '.ttf': 'font/ttf',
 };
 const IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg', '.bmp']);
-const WATCHED_UI_FILES = ['index.html', 'styles.css', 'onboarding.css', 'onboarding.js', 'outline-rail.css', 'outline-rail.js', 'tex-parser.js', 'wysiwyg-block.js', 'paper-editor.js', 'image-lightbox.js', 'history-panel.js', 'review-queue.js', 'format-checker.js', 'app.js'].map((f) => join(PUBLIC_DIR, f));
-const WATCHED_ENGINE_FILES = ['docx_bridge.py', 'format_builder.py', 'latex_template.py', 'render_word.py'].map((f) => join(ENGINE_DIR, f));
-const WATCHED_ASSET_FILES = [...WATCHED_UI_FILES, ...WATCHED_ENGINE_FILES];
+const WATCHED_UI_FILES = listPublicWatchFiles(PUBLIC_DIR);
 
 function sha1Hex(data) {
   return createHash('sha1').update(data).digest('hex');
 }
 
+function getWatchedAssetFiles() {
+  return [...WATCHED_UI_FILES, ...listEnginePyFiles(ENGINE_DIR)];
+}
+
 function computeUiAssetVersion() {
-  const s = WATCHED_ASSET_FILES.map((p) => {
+  const s = getWatchedAssetFiles().map((p) => {
     try { const st = statSync(p); return `${Math.round(st.mtimeMs)}:${st.size}`; } catch { return '0:0'; }
   }).join('|');
   return sha1Hex(s).slice(0, 12);
-}
-
-const REQUIRED_ASSET_FILES = WATCHED_ASSET_FILES.filter((p) => existsSync(p));
-
-function areWatchedAssetsNonEmpty() {
-  for (const p of REQUIRED_ASSET_FILES) {
-    try {
-      const st = statSync(p);
-      if (st.size <= 0) return false;
-    } catch {
-      return false;
-    }
-  }
-  return true;
 }
 
 function computeTagsStamp(figFile, blkFile, propFile = '', bmkFile = '') {
@@ -97,94 +74,6 @@ function computeAssetsStamp(mdPath, mdText) {
   return parts.length ? sha1Hex(parts.join('\n')).slice(0, 12) : 'none';
 }
 
-const UNIVERSAL_PRELOAD = `(function(){
-  var q = new URLSearchParams(window.location.search || '');
-  var inj = window.__ANTIGRAVITY_SIDECAR_CONFIG__ || null;
-  var storedTok = '';
-  try { storedTok = sessionStorage.getItem('__mdwp_tok__') || ''; } catch (_) {}
-  var tok = (inj && typeof inj.token === 'string' ? inj.token : null) || q.get('token') || storedTok || '';
-  if (tok) { try { sessionStorage.setItem('__mdwp_tok__', tok); } catch (_) {} }
-  window.__WORD_PREVIEW_TOKEN__ = tok;
-  window.__WORD_PREVIEW_HOST__ = q.get('host') || (inj ? 'agy' : 'standalone');
-  if (q.has('token') && window.history && typeof window.history.replaceState === 'function') {
-    try {
-      q.delete('token');
-      var qs = q.toString();
-      window.history.replaceState(null, '', window.location.pathname + (qs ? '?' + qs : '') + (window.location.hash || ''));
-    } catch (_) {}
-  }
-  window.sidecar = {
-    fetch: function(url, opts) {
-      var o = Object.assign({}, opts || {});
-      var h = new Headers(o.headers || {});
-      if (!h.has('Content-Type') && o.body) h.set('Content-Type', 'application/json');
-      if (tok) h.set('X-Sidecar-Token', tok);
-      o.headers = h;
-      return fetch(url, o);
-    },
-    ui: { setTabTitle: function(t){ if (t) document.title = String(t); } }
-  };
-})();\n`;
-
-const AGY_TOKEN_SHIM = `\n;(function(){
-  var q = new URLSearchParams(window.__ANTIGRAVITY_SIDECAR_SEARCH__ || window.location.search || '');
-  var hostParam = q.get('host');
-  if (hostParam) window.__WORD_PREVIEW_HOST__ = hostParam;
-  if (!window.__WORD_PREVIEW_TOKEN__) {
-    var inj = window.__ANTIGRAVITY_SIDECAR_CONFIG__ || null;
-    window.__WORD_PREVIEW_TOKEN__ = (inj && typeof inj.token === 'string' ? inj.token : '') || q.get('token') || '';
-  }
-})();\n`;
-
-function loadPreloadJs(useAgySdk) {
-  if (!useAgySdk) return UNIVERSAL_PRELOAD;
-  const candidates = [join(homedir(), '.gemini', 'antigravity', 'lib', 'node_modules', 'sidecar_sdk', 'preload.js')];
-  if (process.env.NODE_PATH) {
-    for (const d of process.env.NODE_PATH.split(delimiter)) {
-      if (d.trim()) candidates.push(join(d.trim(), 'sidecar_sdk', 'preload.js'));
-    }
-  }
-  for (const c of candidates) {
-    try { if (existsSync(c)) return readFileSync(c, 'utf8') + AGY_TOKEN_SHIM; } catch {}
-  }
-  return UNIVERSAL_PRELOAD;
-}
-
-function isLoopbackHostName(h) {
-  const s = String(h || '').trim().toLowerCase();
-  return s === '127.0.0.1' || s === 'localhost' || s === '::1' || s === '[::1]';
-}
-
-function isAllowedHost(req, hasToken) {
-  const rawHost = String(req.headers.host || '').trim();
-  if (!rawHost) return false;
-  try {
-    const parsed = new URL(`http://${rawHost}`);
-    if (isLoopbackHostName(parsed.hostname)) return true;
-    return Boolean(hasToken);
-  } catch {
-    return false;
-  }
-}
-
-function isAllowedOrigin(req, hasToken) {
-  const origin = String(req.headers.origin || '').trim();
-  if (!origin) return true;
-  if (origin === 'null') return false;
-  if (/^vscode-webview:\/\//i.test(origin) || /^sidecar:\/\//i.test(origin)) return true;
-  try {
-    const u = new URL(origin);
-    if (isLoopbackHostName(u.hostname)) return true;
-    if (hasToken) {
-      const fwd = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim().toLowerCase();
-      if (fwd && u.host.toLowerCase() === fwd) return true;
-    }
-    return false;
-  } catch {
-    return false;
-  }
-}
-
 export function parseCliArgs(argv = process.argv.slice(2)) {
   const opts = {};
   for (let i = 0; i < argv.length; i++) {
@@ -203,53 +92,6 @@ export function parseCliArgs(argv = process.argv.slice(2)) {
     else if (!a.startsWith('-') && !opts.file && /\.(md|markdown|tex|txt|docx)$/i.test(a)) opts.file = a;
   }
   return opts;
-}
-
-function sendJson(res, status, data) {
-  res.writeHead(status, {
-    'Content-Type': 'application/json; charset=utf-8',
-    'Cache-Control': 'no-store',
-    'X-Content-Type-Options': 'nosniff',
-  });
-  res.end(JSON.stringify(data));
-}
-
-function readJson(req, maxBytes = 2 * 1024 * 1024) {
-  return new Promise((resolveP, rejectP) => {
-    const ct = String(req.headers['content-type'] || '').toLowerCase();
-    let total = 0;
-    let tooLarge = false;
-    const chunks = [];
-    req.on('data', (c) => {
-      if (tooLarge) return;
-      total += c.length;
-      if (total > maxBytes) { tooLarge = true; chunks.length = 0; return; }
-      chunks.push(c);
-    });
-    req.on('end', () => {
-      if (tooLarge) return rejectP(Object.assign(new Error('请求体过大'), { statusCode: 413 }));
-      const s = Buffer.concat(chunks).toString('utf8').trim();
-      if (!s) return resolveP({});
-      if (ct && !ct.includes('application/json') && !ct.includes('+json')) {
-        return rejectP(Object.assign(new Error('POST JSON 接口要求 Content-Type: application/json'), { statusCode: 415 }));
-      }
-      if (!ct && req.headers.origin) {
-        return rejectP(Object.assign(new Error('缺少 Content-Type: application/json'), { statusCode: 415 }));
-      }
-      try { resolveP(JSON.parse(s)); } catch { rejectP(Object.assign(new Error('JSON 格式错误'), { statusCode: 400 })); }
-    });
-    req.on('error', rejectP);
-  });
-}
-
-function verifyToken(req, url, expectedToken) {
-  if (!expectedToken) return true;
-  const h = req.headers['x-sidecar-token'];
-  const provided = typeof h === 'string' && h ? h : (url.searchParams.get('token') || '');
-  if (!provided) return false;
-  const a = createHash('sha256').update(provided).digest();
-  const b = createHash('sha256').update(expectedToken).digest();
-  return timingSafeEqual(a, b) && provided.length === expectedToken.length;
 }
 
 export async function startServer(options = {}) {
@@ -315,43 +157,14 @@ export async function startServer(options = {}) {
   const history = createHistoryStore(bridge.paths.historyDir, {
     getSettings: () => bridge.loadState().historySettings,
   });
-  const dataDirReal = (() => { try { return realpathSync(bridge.paths.dataDir); } catch { return resolve(bridge.paths.dataDir); } })();
-  const isAgyAgentReady = () => mode === 'agy' && Boolean(uiToken) && Boolean(process.env.ANTIGRAVITY_LS_ADDRESS && process.env.ANTIGRAVITY_CSRF_TOKEN);
-  function assertNoUnsafePath(rawPath) {
-    const raw = String(rawPath ?? '');
-    const trimmed = raw.trim();
-    if (raw.includes('\0') || /^[\\/]{2}[?.][\\/]/.test(trimmed)) {
-      throw Object.assign(new Error('禁止使用扩展设备路径或空字节路径'), { statusCode: 400 });
-    }
-    return trimmed;
-  }
-  function resolveRealWithParent(absPath) {
-    const trimmed = assertNoUnsafePath(absPath);
-    let cur = resolve(trimmed);
-    const tail = [];
-    while (!existsSync(cur)) {
-      const parent = dirname(cur);
-      if (parent === cur) break;
-      tail.unshift(cur.slice(parent.length).replace(/^[\\/]+/, ''));
-      cur = parent;
-    }
-    let realBase = cur;
-    try { realBase = realpathSync(cur); } catch {}
-    const out = tail.length ? resolve(realBase, ...tail) : realBase;
-    assertNoUnsafePath(out);
-    return out;
-  }
+  const dataDirReal = resolveRealWithParent(bridge.paths.dataDir);
+  const isAgyAgentReady = () => isAgyAgentHostReady({ mode, uiToken });
   function assertOutsideDataDir(absPath) {
-    const trimmed = assertNoUnsafePath(absPath);
-    const cmp = resolveRealWithParent(trimmed);
-    const baseCmp = process.platform === 'win32' ? dataDirReal.toLowerCase() : dataDirReal;
-    const targetCmp = process.platform === 'win32' ? cmp.toLowerCase() : cmp;
-    const rel = relative(baseCmp, targetCmp);
-    const isOutside = rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel);
-    if (!rel || !isOutside) {
-      throw Object.assign(new Error('禁止通过文档接口访问插件内部数据目录'), { statusCode: 403 });
-    }
-    return resolve(trimmed);
+    return assertOutsideDataDirBase(absPath, {
+      dataDir: bridge.paths.dataDir,
+      dataDirReal,
+      errorMessage: '禁止通过文档接口访问插件内部数据目录',
+    });
   }
   function assertUserTextPath(p) {
     return assertOutsideDataDir(assertTextPath(assertNoUnsafePath(p)));
@@ -359,96 +172,11 @@ export async function startServer(options = {}) {
   function assertUserDocPath(p) {
     return assertOutsideDataDir(assertDocPath(assertNoUnsafePath(p)));
   }
-  let activeContext = null;
-  const ALLOWED_CONTEXT_DOC_KINDS = new Set(['md', 'tex', 'docx']);
-  const ALLOWED_CONTEXT_MODES = new Set(['welcome', 'paper', 'edit', 'preview']);
-  function inferContextDocKind(fp) {
-    if (!fp) return '';
-    const ext = extname(String(fp)).toLowerCase();
-    if (ext === '.docx') return 'docx';
-    if (ext === '.tex') return 'tex';
-    if (ext === '.md' || ext === '.markdown' || ext === '.txt') return 'md';
-    return '';
-  }
-  function isPlainObj(v) {
-    if (!v || typeof v !== 'object' || Array.isArray(v)) return false;
-    const proto = Object.getPrototypeOf(v);
-    return proto === Object.prototype || proto === null;
-  }
-  function capContextStr(v, maxLen) {
-    if (typeof v !== 'string') return '';
-    return v.replace(/\0/g, '').slice(0, maxLen);
-  }
-  function toContextInt(v, fallback, min = Number.MIN_SAFE_INTEGER) {
-    if (typeof v === 'number' && Number.isFinite(v)) {
-      const n = Math.trunc(v);
-      return n < min ? fallback : n;
-    }
-    if (typeof v === 'string' && v.trim() !== '') {
-      const n = Number(v);
-      if (Number.isFinite(n)) {
-        const t = Math.trunc(n);
-        return t < min ? fallback : t;
-      }
-    }
-    return fallback;
-  }
-  function sanitizeContextBlock(rawBlock, { allowDraft = false } = {}) {
-    if (!isPlainObj(rawBlock)) return null;
-    const out = {
-      idx: toContextInt(rawBlock.idx, -1, -1),
-      bodyIndex: toContextInt(rawBlock.bodyIndex, -1, -1),
-      anchor: capContextStr(rawBlock.anchor, 128),
-      blockType: capContextStr(rawBlock.blockType, 64),
-      startLine: toContextInt(rawBlock.startLine, 0, 0),
-      endLine: toContextInt(rawBlock.endLine, 0, 0),
-      raw: capContextStr(rawBlock.raw, 8000),
-    };
-    if (allowDraft) out.draftText = capContextStr(rawBlock.draftText, 8000);
-    return out;
-  }
-  function sanitizeActiveContext(body) {
-    if (!isPlainObj(body)) {
-      throw Object.assign(new Error('请求体必须为 JSON 对象'), { statusCode: 400 });
-    }
-    let filePath = '';
-    if (body.filePath !== undefined && body.filePath !== null) {
-      if (typeof body.filePath !== 'string') {
-        throw Object.assign(new Error('filePath 必须为字符串'), { statusCode: 400 });
-      }
-      const trimmedPath = assertNoUnsafePath(body.filePath);
-      if (trimmedPath) {
-        const checkedFull = assertOutsideDataDir(trimmedPath);
-        const capped = checkedFull.length > 2048 ? checkedFull.slice(0, 2048) : checkedFull;
-        if (capped !== checkedFull) assertOutsideDataDir(capped);
-        filePath = capped;
-      }
-    }
-    const fileName = capContextStr(body.fileName, 256) || (filePath ? capContextStr(basename(filePath), 256) : '');
-    const hasRawDocKind = body.docKind !== undefined && body.docKind !== null && body.docKind !== '';
-    const rawDocKind = typeof body.docKind === 'string' ? body.docKind.trim().toLowerCase() : '';
-    const docKind = ALLOWED_CONTEXT_DOC_KINDS.has(rawDocKind)
-      ? rawDocKind
-      : (hasRawDocKind ? '' : inferContextDocKind(filePath));
-    const rawViewMode = typeof body.mode === 'string' ? body.mode.trim().toLowerCase() : '';
-    const viewMode = ALLOWED_CONTEXT_MODES.has(rawViewMode) ? rawViewMode : '';
-    const rawHost = typeof body.host === 'string' ? body.host.trim() : '';
-    return {
-      filePath,
-      fileName,
-      docKind,
-      mode: viewMode,
-      selection: capContextStr(body.selection, 2400),
-      selectionBlock: sanitizeContextBlock(body.selectionBlock, { allowDraft: false }),
-      editingBlock: sanitizeContextBlock(body.editingBlock, { allowDraft: true }),
-      viewportBlock: sanitizeContextBlock(body.viewportBlock, { allowDraft: false }),
-      openBlockCount: toContextInt(body.openBlockCount, 0, 0),
-      openFigureCount: toContextInt(body.openFigureCount, 0, 0),
-      pendingProposalCount: toContextInt(body.pendingProposalCount, 0, 0),
-      host: capContextStr(rawHost, 32) || capContextStr(String(mode || ''), 32),
-      updatedAt: new Date().toISOString(),
-    };
-  }
+  const activeContextStore = createActiveContextStore({
+    dataDir: bridge.paths.dataDir,
+    dataDirReal,
+    mode,
+  });
   if (initialFile && existsSync(initialFile)) {
     bridge.saveState({ lastFile: initialFile });
   }
@@ -473,6 +201,17 @@ export async function startServer(options = {}) {
   }
   let assetWatcher = null;
   if (options.watchAssets !== false) {
+    const requiredAssetFiles = getWatchedAssetFiles().filter((p) => existsSync(p));
+    const areWatchedAssetsNonEmpty = () => {
+      for (const p of requiredAssetFiles) {
+        try {
+          if (statSync(p).size <= 0) return false;
+        } catch {
+          return false;
+        }
+      }
+      return true;
+    };
     let lastAssetVer = computeUiAssetVersion();
     let pendingAssetVer = '';
     let assetStable = 0;
@@ -846,36 +585,23 @@ export async function startServer(options = {}) {
     }
 
     if (method === 'GET' && p === '/api/context') {
-      if (activeContext) {
-        return sendJson(res, 200, { ok: true, context: activeContext, hasLiveContext: true });
+      const live = activeContextStore.get();
+      if (live) {
+        return sendJson(res, 200, { ok: true, context: live, hasLiveContext: true });
       }
       const state = bridge.loadState();
       const lastFile = typeof state.lastFile === 'string' ? state.lastFile : '';
       return sendJson(res, 200, {
         ok: true,
-        context: {
-          filePath: lastFile,
-          fileName: lastFile ? capContextStr(basename(lastFile), 256) : '',
-          docKind: inferContextDocKind(lastFile),
-          mode: '',
-          selection: '',
-          selectionBlock: null,
-          editingBlock: null,
-          viewportBlock: null,
-          openBlockCount: 0,
-          openFigureCount: 0,
-          pendingProposalCount: 0,
-          host: capContextStr(String(mode || ''), 32),
-          updatedAt: '',
-        },
+        context: activeContextStore.buildFallback(lastFile),
         hasLiveContext: false,
       });
     }
 
     if (method === 'POST' && p === '/api/context') {
       const body = await readJson(req, 512 * 1024);
-      activeContext = sanitizeActiveContext(body);
-      return sendJson(res, 200, { ok: true, context: activeContext });
+      const context = activeContextStore.update(body);
+      return sendJson(res, 200, { ok: true, context });
     }
 
     if (method === 'POST' && p === '/api/open-file') {
@@ -883,22 +609,7 @@ export async function startServer(options = {}) {
       const abs = assertUserDocPath(body.path);
       if (!existsSync(abs)) return sendJson(res, 404, { ok: false, error: `文件不存在: ${abs}` });
       bridge.saveState({ lastFile: abs });
-      if (activeContext && (!activeContext.filePath || fileLockKey(activeContext.filePath) !== fileLockKey(abs))) {
-        activeContext = {
-          ...activeContext,
-          filePath: abs,
-          fileName: capContextStr(basename(abs), 256),
-          docKind: inferContextDocKind(abs),
-          selection: '',
-          selectionBlock: null,
-          editingBlock: null,
-          viewportBlock: null,
-          openBlockCount: 0,
-          openFigureCount: 0,
-          pendingProposalCount: 0,
-          updatedAt: new Date().toISOString(),
-        };
-      }
+      activeContextStore.resetForFile(abs);
       broadcast('open-file', { path: abs, source: body.source || 'api', ts: Date.now() });
       return sendJson(res, 200, { ok: true, path: abs, listeners: sseClients.size });
     }
@@ -1890,132 +1601,6 @@ export async function startServer(options = {}) {
     return sendJson(res, 404, { ok: false, error: `Unknown API: ${p}` });
   }
 
-  function sanitizeAgentApiStderr(stderr) {
-    const raw = String(stderr || '').replace(/\r/g, '').trim();
-    if (!raw) return 'agentapi 调用失败';
-    const cleaned = raw
-      .split('\n')
-      .map((ln) => ln.trim())
-      .filter((ln) => ln && !/^command failed:/i.test(ln))
-      .join(' | ')
-      .replace(/[A-Za-z]:\\[^\s"'`]+/g, '<path>')
-      .replace(/\/(?:Users|home|tmp|var|opt|etc)\/[^\s"'`]+/g, '<path>')
-      .replace(/\s+/g, ' ')
-      .trim();
-    return (cleaned || 'agentapi 调用失败').slice(0, 240);
-  }
-
-  function checkAgyAgentHost() {
-    if (mode === 'agy' && !uiToken) {
-      return { statusCode: 403, error: 'Antigravity sidecar 缺少有效 UI Token，拒绝调用宿主 Agent API' };
-    }
-    if (!isAgyAgentReady()) {
-      return { statusCode: 501, error: '当前非 Antigravity 宿主环境，无法直接调用 agentapi' };
-    }
-    return null;
-  }
-
-  function runAgyAgentApi(args, { projectId = '' } = {}) {
-    const gateErr = checkAgyAgentHost();
-    if (gateErr) {
-      return Promise.reject(Object.assign(new Error(gateErr.error), { statusCode: gateErr.statusCode }));
-    }
-    const exe = String(process.env.ANTIGRAVITY_AGENTAPI_EXE || '').trim();
-    if (exe && (exe.includes('\0') || /\.(?:cmd|bat)$/i.test(exe))) {
-      return Promise.reject(Object.assign(new Error('拒绝通过 .cmd / .bat 批处理脚本执行 agentapi'), { statusCode: 502 }));
-    }
-    const env = { ...process.env };
-    if (projectId && typeof projectId === 'string') env.ANTIGRAVITY_PROJECT_ID = projectId.slice(0, 200);
-    const file = exe || 'agentapi';
-    const execArgs = exe ? ['agentapi', ...args] : args;
-    return new Promise((resolveP, rejectP) => {
-      execFile(file, execArgs, { encoding: 'utf8', env, timeout: 30000, maxBuffer: 4 * 1024 * 1024, windowsHide: true }, (err, stdout, stderr) => {
-        if (err) {
-          if (err.killed || err.signal === 'SIGTERM') {
-            return rejectP(Object.assign(new Error('调用宿主 Agent 超时（30 秒）'), { statusCode: 504 }));
-          }
-          if (!String(stderr || '').trim() && err.code === 'ENOENT') {
-            return rejectP(Object.assign(new Error('找不到宿主 agentapi 可执行文件'), { statusCode: 502 }));
-          }
-          return rejectP(Object.assign(new Error(sanitizeAgentApiStderr(stderr)), { statusCode: 502 }));
-        }
-        const txt = String(stdout || '').trim();
-        if (!txt) return resolveP({ ok: true });
-        try { resolveP(JSON.parse(txt)); } catch { resolveP({ ok: true, raw: txt }); }
-      });
-    });
-  }
-
-  const CONV_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
-  const MAX_AGENT_MESSAGE_CHARS = 24000;
-
-  async function handleSidecarAgentApi(req, res, url, method) {
-    if (method !== 'POST') return sendJson(res, 405, { ok: false, error: 'Method Not Allowed' });
-    const body = await readJson(req, 512 * 1024);
-    if (!body || typeof body !== 'object' || Array.isArray(body)) {
-      return sendJson(res, 400, { ok: false, error: '请求体必须为 JSON 对象' });
-    }
-    const rawProjectId = body.projectId === undefined || body.projectId === null ? '' : String(body.projectId);
-    if (rawProjectId.includes('\0')) return sendJson(res, 400, { ok: false, error: '非法 projectId 参数' });
-    const projectId = rawProjectId.trim().slice(0, 200);
-    const rawModel = body.model === undefined || body.model === null ? '' : String(body.model);
-    if (/[\x00-\x1f\x7f]/.test(rawModel)) return sendJson(res, 400, { ok: false, error: '非法 model 参数' });
-    const trimmedModel = rawModel.trim();
-    if (trimmedModel && !AGENT_MODEL_ID_RE.test(trimmedModel)) {
-      return sendJson(res, 400, { ok: false, error: '非法 model 参数' });
-    }
-    const resolvedModel = (!trimmedModel || trimmedModel.toLowerCase() === 'inherit' || /^codex:/i.test(trimmedModel))
-      ? 'flash'
-      : trimmedModel;
-
-    if (url.pathname === '/_sidecar/get-conversation-metadata') {
-      const rawConvId = String(body.conversationId || process.env.ANTIGRAVITY_CONVERSATION_ID || '');
-      const convId = rawConvId.trim();
-      if (rawConvId.includes('\0') || !CONV_ID_RE.test(convId)) return sendJson(res, 400, { ok: false, error: '缺少有效 conversationId' });
-      const gateErr = checkAgyAgentHost();
-      if (gateErr) return sendJson(res, gateErr.statusCode, { ok: false, error: gateErr.error });
-      return sendJson(res, 200, await runAgyAgentApi(['get-conversation-metadata', convId], { projectId }));
-    }
-    if (url.pathname === '/_sidecar/send-message') {
-      const rawConvId = String(body.conversationId || process.env.ANTIGRAVITY_CONVERSATION_ID || '');
-      const convId = rawConvId.trim();
-      const rawMessage = body.message === undefined || body.message === null ? '' : String(body.message);
-      const message = rawMessage.trim();
-      const rawTitle = body.title === undefined || body.title === null ? '' : String(body.title);
-      if (rawTitle.includes('\0')) return sendJson(res, 400, { ok: false, error: '非法 title 参数' });
-      const title = rawTitle.trim().slice(0, 120);
-      if (rawConvId.includes('\0') || !CONV_ID_RE.test(convId)) return sendJson(res, 400, { ok: false, error: '缺少当前会话 ID，请先在主对话发一条消息后再直发' });
-      if (rawMessage.includes('\0') || !message || message.length > MAX_AGENT_MESSAGE_CHARS) {
-        return sendJson(res, 400, { ok: false, error: `消息内容为空、含非法字符或超出 ${MAX_AGENT_MESSAGE_CHARS} 字符限制` });
-      }
-      const gateErr = checkAgyAgentHost();
-      if (gateErr) return sendJson(res, gateErr.statusCode, { ok: false, error: gateErr.error });
-      const safeMessage = message.startsWith('-') ? ` ${message}` : message;
-      const args = ['send-message'];
-      if (title && !title.startsWith('-')) args.push('--title', title);
-      args.push(convId, safeMessage);
-      return sendJson(res, 200, await runAgyAgentApi(args, { projectId }));
-    }
-    if (url.pathname === '/_sidecar/new-conversation') {
-      const rawMessage = body.message === undefined || body.message === null ? '' : String(body.message);
-      const message = rawMessage.trim();
-      const rawTitle = body.title === undefined || body.title === null ? '' : String(body.title);
-      if (rawTitle.includes('\0')) return sendJson(res, 400, { ok: false, error: '非法 title 参数' });
-      const title = rawTitle.replace(/[\x00-\x1f\x7f]+/g, ' ').trim().slice(0, 120);
-      if (rawMessage.includes('\0') || !message || message.length > MAX_AGENT_MESSAGE_CHARS) {
-        return sendJson(res, 400, { ok: false, error: `消息内容为空、含非法字符或超出 ${MAX_AGENT_MESSAGE_CHARS} 字符限制` });
-      }
-      const gateErr = checkAgyAgentHost();
-      if (gateErr) return sendJson(res, gateErr.statusCode, { ok: false, error: gateErr.error });
-      const safeMessage = message.startsWith('-') ? ` ${message}` : message;
-      const args = ['new-conversation', `--model=${resolvedModel}`];
-      if (title && !title.startsWith('-')) args.push(`--title=${title}`);
-      args.push(safeMessage);
-      return sendJson(res, 200, await runAgyAgentApi(args, { projectId }));
-    }
-    return sendJson(res, 404, { ok: false, error: 'Not Found' });
-  }
-
   const server = createServer(async (req, res) => {
     try {
       const url = new URL(req.url || '/', 'http://127.0.0.1');
@@ -2033,8 +1618,8 @@ export async function startServer(options = {}) {
         res.writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8', 'Cache-Control': 'no-store' });
         return res.end(preloadJs);
       }
-      if (method === 'GET' && Object.prototype.hasOwnProperty.call(STATIC_FILES, url.pathname)) {
-        const entry = STATIC_FILES[url.pathname];
+      if (method === 'GET' && Object.prototype.hasOwnProperty.call(UI_STATIC_FILES, url.pathname)) {
+        const entry = UI_STATIC_FILES[url.pathname];
         const hdrs = { 'Content-Type': entry.type, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' };
         if (entry.file === 'index.html') {
           let csp = "default-src 'self'; img-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; connect-src 'self'; object-src 'none'; base-uri 'none'";
@@ -2079,7 +1664,7 @@ export async function startServer(options = {}) {
       if (url.pathname.startsWith('/_sidecar/')) {
         if (!isAllowedOrigin(req, Boolean(uiToken))) return sendJson(res, 403, { ok: false, error: 'Forbidden Origin' });
         if (!verifyToken(req, url, uiToken)) return sendJson(res, 401, { ok: false, error: 'Unauthorized' });
-        return await handleSidecarAgentApi(req, res, url, method);
+        return await handleSidecarAgentApi(req, res, url, method, { mode, uiToken });
       }
       if (url.pathname.startsWith('/api/')) {
         if (!isAllowedOrigin(req, Boolean(uiToken))) return sendJson(res, 403, { ok: false, error: 'Forbidden Origin' });

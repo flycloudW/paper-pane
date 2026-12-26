@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { spawnSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { detectPython } from '../../../core/lib/env.mjs';
@@ -65,7 +65,11 @@ function buildVsixManifest(pkg) {
 </PackageManifest>\n`;
 }
 
-const SKIP_NAMES = new Set(['__pycache__', 'cache', 'history', 'staged_assets', 'node_modules', '.git', 'state.json', 'figure-tags.json', 'block-tags.json', 'proposals.json', 'runtime.json']);
+const SKIP_NAMES = new Set(['__pycache__', 'cache', 'history', 'staged_assets', 'node_modules', '.git', 'state.json', 'figure-tags.json', 'block-tags.json', 'bookmarks.json', 'proposals.json', 'runtime.json']);
+
+function escapeRegex(s) {
+  return String(s || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
 
 function makeCopyFilter(baseDir) {
   return (srcPath) => {
@@ -97,6 +101,14 @@ function main() {
   cpSync(CORE_SRC, join(extStage, 'core'), { recursive: true, filter: makeCopyFilter(CORE_SRC) });
 
   const outVsix = join(DIST_DIR, `${pkg.name}-${pkg.version}.vsix`);
+  const staleVsixRe = new RegExp(`^${escapeRegex(pkg.name)}-.*\\.vsix$`);
+  if (existsSync(DIST_DIR)) {
+    for (const ent of readdirSync(DIST_DIR, { withFileTypes: true })) {
+      if (ent.isFile() && staleVsixRe.test(ent.name)) {
+        rmSync(join(DIST_DIR, ent.name), { force: true });
+      }
+    }
+  }
   rmSync(outVsix, { force: true });
 
   const py = detectPython();

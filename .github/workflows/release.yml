@@ -30,7 +30,7 @@ jobs:
           print("Version match verified:", tag)
           PY
           python3 -m pip install --quiet --only-binary=:all: lxml
-          python3 -m py_compile core/engine/format_builder.py core/engine/render_word.py core/engine/docx_bridge.py core/engine/latex_template.py
+          python3 -m compileall -q core/engine
           npm run test:check
           npm run build:vsix
           npm run test:composite

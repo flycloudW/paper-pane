@@ -40,13 +40,45 @@ function copyFileIfChanged(src, dst) {
   return true;
 }
 
+const ENTRYPOINT_FILES = new Set(['main.mjs', 'server.mjs', 'index.mjs']);
+
+function sortDirEntries(entries) {
+  return [...entries].sort((a, b) => {
+    const aDir = a.isDirectory() ? 0 : 1;
+    const bDir = b.isDirectory() ? 0 : 1;
+    if (aDir !== bDir) return aDir - bDir;
+    const aEntry = ENTRYPOINT_FILES.has(a.name) ? 1 : 0;
+    const bEntry = ENTRYPOINT_FILES.has(b.name) ? 1 : 0;
+    if (aEntry !== bEntry) return aEntry - bEntry;
+    return a.name < b.name ? -1 : (a.name > b.name ? 1 : 0);
+  });
+}
+
+function pruneOldBackups(backupsDir, prefix, keepCount = 3) {
+  if (!existsSync(backupsDir)) return 0;
+  const keep = Math.max(0, Number.isFinite(keepCount) ? Math.floor(keepCount) : 3);
+  let removed = 0;
+  try {
+    const entries = readdirSync(backupsDir)
+      .filter((name) => name.startsWith(prefix))
+      .sort((a, b) => (a < b ? 1 : (a > b ? -1 : 0)));
+    for (const oldName of entries.slice(keep)) {
+      try {
+        rmSync(join(backupsDir, oldName), { recursive: true, force: true });
+        removed++;
+      } catch {}
+    }
+  } catch {}
+  return removed;
+}
+
 function copyTreeIfChanged(src, dst, filter, changedOut = []) {
   if (!existsSync(src)) return changedOut;
   if (filter && !filter(src)) return changedOut;
   const st = statSync(src);
   if (st.isDirectory()) {
     mkdirSync(dst, { recursive: true });
-    for (const ent of readdirSync(src, { withFileTypes: true })) {
+    for (const ent of sortDirEntries(readdirSync(src, { withFileTypes: true }))) {
       copyTreeIfChanged(join(src, ent.name), join(dst, ent.name), filter, changedOut);
     }
   } else if (st.isFile()) {
@@ -143,10 +175,21 @@ const prevUrl = prevInst ? String(prevInst.baseUrl || '') : '';
 
 const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
 if (existsSync(TARGET_PLUGIN)) {
-  const backupDir = join(DATA_DIR, 'backups', `agy-plugin-${stamp}`);
-  mkdirSync(dirname(backupDir), { recursive: true });
-  cpSync(TARGET_PLUGIN, backupDir, { recursive: true, filter: (p) => !p.includes(`${join('word-preview', 'cache')}`) });
+  const backupsDir = join(DATA_DIR, 'backups');
+  const backupDir = join(backupsDir, `agy-plugin-${stamp}`);
+  mkdirSync(backupsDir, { recursive: true });
+  cpSync(TARGET_PLUGIN, backupDir, {
+    recursive: true,
+    filter: (p) => {
+      const rel = relative(TARGET_PLUGIN, p);
+      if (!rel) return true;
+      const parts = rel.split(/[\\/]/);
+      return !parts.some((seg) => seg === '__pycache__' || seg === 'cache') && !p.toLowerCase().endsWith('.pyc');
+    },
+  });
   console.log(`[sync-to-agy] backup created outside plugins dir: ${backupDir}`);
+  const pruned = pruneOldBackups(backupsDir, 'agy-plugin-', 3);
+  if (pruned > 0) console.log(`[sync-to-agy] pruned ${pruned} old agy-plugin backup(s) (keeping latest 3).`);
   migrateLegacyData();
 }
 

@@ -1025,7 +1025,7 @@ async function testWordCompatAndFormatParserRegressions(root) {
     // 5. sync-to-agy.mjs copies core before sidecars (Windows hot-restart safe, no upfront rmSync(targetSidecar))
     const syncSrc = readFileSync(join(REPO, 'adapters', 'agy-plugin', 'sync-to-agy.mjs'), 'utf8');
     assert.ok(!syncSrc.includes('rmSync(targetSidecar'), 'sync-to-agy must not rmSync(targetSidecar) upfront on Windows');
-    assert.ok(syncSrc.indexOf('cpSync(CORE_SRC') < syncSrc.indexOf("['plugin.json', 'assets', 'skills', 'sidecars']"), 'core must be synced before main.mjs');
+    assert.ok(syncSrc.indexOf('copyTreeIfChanged(CORE_SRC') >= 0 && syncSrc.indexOf('copyTreeIfChanged(CORE_SRC') < syncSrc.indexOf("['plugin.json', 'assets', 'skills', 'sidecars']"), 'core must be synced before main.mjs');
   } finally {
     await srv.close();
   }

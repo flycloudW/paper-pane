@@ -1,14 +1,15 @@
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { createServer as createNetServer } from 'node:net';
-import { basename, dirname, extname, isAbsolute, relative, resolve, sep } from 'node:path';
+import { basename, dirname, extname, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { listBlockTags, upsertBlockTag } from '../core/lib/block-tags.mjs';
 import { createBridge, extractMarkdownImageRefs } from '../core/lib/bridge.mjs';
 import { resolveDataDir, resolveDataPaths } from '../core/lib/env.mjs';
 import { assertDocPath, isDocxPath, listFigureTags, normPathKey, resolveFigureAbs, upsertFigureTag } from '../core/lib/figure-tags.mjs';
 import { createSnapshotAt, listHistoryAt } from '../core/lib/history.mjs';
+import { assertNoUnsafePath, assertOutsideDataDir as assertOutsideDataDirBase } from '../core/lib/path-guard.mjs';
 import {
   appendProposalFeedback, cleanupStaleTagsForDocument, cleanupSupersededTags,
   cleanupTagAfterProposalRemoved, clearStaleProposals, collectLiveDocxSignatures,
@@ -44,45 +45,10 @@ function getDataPaths() {
   return resolveDataPaths(resolveDataDir(process.env.MD_WORD_PREVIEW_DATA_DIR || ''));
 }
 
-function assertNoUnsafePath(rawPath) {
-  const raw = String(rawPath ?? '');
-  const trimmed = raw.trim();
-  if (raw.includes('\0') || /^[\\/]{2}[?.][\\/]/.test(trimmed)) {
-    throw new Error('禁止使用扩展设备路径或空字节路径');
-  }
-  return trimmed;
-}
-
-function resolveRealWithParent(rawPath) {
-  const trimmed = assertNoUnsafePath(rawPath);
-  let cur = resolve(trimmed);
-  const tail = [];
-  while (!existsSync(cur)) {
-    const parent = dirname(cur);
-    if (parent === cur) break;
-    tail.unshift(cur.slice(parent.length).replace(/^[\\/]+/, ''));
-    cur = parent;
-  }
-  let realBase = cur;
-  try { realBase = realpathSync(cur); } catch {}
-  const out = tail.length ? resolve(realBase, ...tail) : realBase;
-  assertNoUnsafePath(out);
-  return out;
-}
+const MCP_DATA_DIR_ERROR = '禁止通过 MCP 文档接口访问插件内部数据目录';
 
 function assertOutsideDataDir(rawPath, dataDir) {
-  const trimmed = assertNoUnsafePath(rawPath);
-  const abs = resolve(trimmed);
-  const dataDirReal = resolveRealWithParent(dataDir);
-  const cmp = resolveRealWithParent(abs);
-  const baseCmp = process.platform === 'win32' ? dataDirReal.toLowerCase() : dataDirReal;
-  const targetCmp = process.platform === 'win32' ? cmp.toLowerCase() : cmp;
-  const rel = relative(baseCmp, targetCmp);
-  const isOutside = rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel);
-  if (!rel || !isOutside) {
-    throw new Error('禁止通过 MCP 文档接口访问插件内部数据目录');
-  }
-  return abs;
+  return assertOutsideDataDirBase(rawPath, { dataDir, errorMessage: MCP_DATA_DIR_ERROR });
 }
 
 function assertSafeDocPath(rawPath, dataDir) {

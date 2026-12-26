@@ -732,15 +732,6 @@
     return `${meta.prefix || ''}${body}${meta.suffix || ''}`;
   }
 
-  function findAncestorTag(node, tagNames, boundary) {
-    let cur = node;
-    while (cur && cur !== boundary) {
-      if (cur.nodeType === 1 && tagNames.includes(String(cur.tagName || '').toUpperCase())) return cur;
-      cur = cur.parentNode;
-    }
-    return null;
-  }
-
   function findOutermostAncestorTag(node, tagNames, boundary) {
     let cur = node;
     let found = null;

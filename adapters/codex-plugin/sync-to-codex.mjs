@@ -370,25 +370,43 @@ export function stripLegacyMcpTomlSections(orig) {
   return { text, removedMcp };
 }
 
+function pruneOldBackups(backupsDir, prefix, keepCount = 5, suffix = '') {
+  if (!existsSync(backupsDir)) return 0;
+  const keep = Math.max(0, Number.isFinite(keepCount) ? Math.floor(keepCount) : 5);
+  let removed = 0;
+  try {
+    const names = readdirSync(backupsDir)
+      .filter((name) => name.startsWith(prefix) && (!suffix || name.endsWith(suffix)))
+      .sort((a, b) => (a < b ? 1 : (a > b ? -1 : 0)));
+    for (const oldName of names.slice(keep)) {
+      safeRemove(join(backupsDir, oldName));
+      removed++;
+    }
+  } catch {}
+  return removed;
+}
+
 function dedupeLegacyCodexConfig() {
   const cfgPath = join(CODEX_HOME, 'config.toml');
   if (!existsSync(cfgPath)) return { removedMcp: false, archivedSkill: false };
   const orig = readFileSync(cfgPath, 'utf8');
   const { text, removedMcp } = stripLegacyMcpTomlSections(orig);
   const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+  const backupsDir = join(DATA_DIR, 'backups');
   if (removedMcp) {
-    const backupDir = join(DATA_DIR, 'backups');
-    mkdirSync(backupDir, { recursive: true });
-    copyFileSync(cfgPath, join(backupDir, `codex-config-${stamp}.toml`));
+    mkdirSync(backupsDir, { recursive: true });
+    copyFileSync(cfgPath, join(backupsDir, `codex-config-${stamp}.toml`));
+    pruneOldBackups(backupsDir, 'codex-config-', 5, '.toml');
     atomicWriteFileSync(cfgPath, text);
   }
   let archivedSkill = false;
   const legacySkillDir = join(CODEX_HOME, 'skills', 'md-word-preview');
   if (existsSync(legacySkillDir)) {
-    const skillDst = join(DATA_DIR, 'backups', `codex-legacy-skill-${stamp}`);
-    mkdirSync(dirname(skillDst), { recursive: true });
+    const skillDst = join(backupsDir, `codex-legacy-skill-${stamp}`);
+    mkdirSync(backupsDir, { recursive: true });
     cpSync(legacySkillDir, skillDst, { recursive: true, force: true });
     rmSync(legacySkillDir, { recursive: true, force: true });
+    pruneOldBackups(backupsDir, 'codex-legacy-skill-', 5);
     archivedSkill = true;
   }
   return { removedMcp, archivedSkill };
