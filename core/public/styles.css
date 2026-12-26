@@ -714,6 +714,7 @@ body.vscode-high-contrast .ext-badge-docx { background: rgba(52, 211, 153, 0.14)
   --page-pad-top: 32px;
   --page-pad-bottom: 30px;
   --page-border-color: rgba(16, 24, 40, 0.09);
+  color-scheme: light;
   width: 794px; max-width: none; box-sizing: border-box; flex: 0 0 auto;
   min-height: 920px; height: auto; margin: 0 auto;
   background: #ffffff; color: #111111; border-radius: 3px;
@@ -1076,12 +1077,23 @@ body.vscode-high-contrast .paper-wrap.is-narrow-scale .block-hover-tag .blk-lock
 
 .paper-math-block {
   margin: 8px 0; overflow-x: auto; overflow-y: hidden; padding: 6px 2px; text-align: center;
+  scrollbar-width: thin; scrollbar-color: rgba(100, 116, 139, 0.35) transparent;
 }
 .paper-math-row {
-  display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%;
+  display: flex; align-items: center; justify-content: space-between; gap: 6px; width: 100%;
 }
-.paper-math-spacer { flex: 0 1 44px; min-width: 0; }
-.paper-math-core { flex: 1 1 auto; text-align: center; min-width: 0; max-width: 100%; overflow-x: auto; overflow-y: hidden; }
+.paper-math-spacer { flex: 1 1 0; max-width: 44px; min-width: 0; }
+.paper-math-core {
+  flex: 0 1 auto; text-align: center; min-width: 0; max-width: 100%; margin: 0 auto;
+  overflow-x: auto; overflow-y: hidden;
+  scrollbar-width: thin; scrollbar-color: rgba(100, 116, 139, 0.35) transparent;
+}
+.paper-math-core::-webkit-scrollbar,
+.paper-math-block::-webkit-scrollbar { height: 5px; }
+.paper-math-core::-webkit-scrollbar-thumb,
+.paper-math-block::-webkit-scrollbar-thumb { background: rgba(100, 116, 139, 0.32); border-radius: 99px; }
+.paper-math-core::-webkit-scrollbar-track,
+.paper-math-block::-webkit-scrollbar-track { background: transparent; }
 .paper-math-tag {
   flex: 0 0 auto; min-width: 44px; text-align: right;
   font-family: "Times New Roman", "SimSun", serif; font-size: var(--paper-body-size); color: #111;
