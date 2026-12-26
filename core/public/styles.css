@@ -675,19 +675,26 @@ body.vscode-high-contrast .ext-badge-docx { background: rgba(52, 211, 153, 0.14)
 
 /* === 仿 Word 纸面块编辑模式 === */
 .paper-canvas {
-  flex: 1; overflow-y: auto; overflow-x: hidden; background: var(--wp-canvas); padding: 18px 14px 56px;
+  flex: 1; overflow-y: auto; overflow-x: hidden; scrollbar-gutter: stable; background: var(--wp-canvas); padding: 18px 14px 56px;
   display: block;
 }
+.paper-canvas.is-paper-manual-100 {
+  overflow-x: auto;
+}
 .paper-page {
-  --page-pad-x: clamp(20px, 9.8%, 116px);
+  --page-pad-x: 116px;
   --page-pad-top: 32px;
   --page-pad-bottom: 30px;
   --page-border-color: rgba(16, 24, 40, 0.09);
-  width: min(100%, 794px); min-height: 920px; height: auto; margin: 0 auto;
+  width: 794px; max-width: none; box-sizing: border-box; flex: 0 0 auto;
+  min-height: 920px; height: auto; margin: 0 auto;
   background: #ffffff; color: #111111; border-radius: 3px;
   border: 1px solid var(--page-border-color); box-shadow: var(--wp-shadow-page);
   padding: var(--page-pad-top) var(--page-pad-x) var(--page-pad-bottom);
   overflow-x: visible;
+}
+.paper-canvas.is-paper-manual-100 .paper-page {
+  margin: 0 auto;
 }
 .paper-page.is-continuous-mode {
   overflow-x: clip;
@@ -754,8 +761,8 @@ body.vscode-high-contrast .ext-badge-docx { background: rgba(52, 211, 153, 0.14)
 .soft-unlock-bar .su-cancel { background: #ffffff; border-color: #d4d4d8; color: #3f3f46; }
 .soft-unlock-bar .su-cancel:hover { background: #f4f4f5; }
 .paper-block.editing {
-  background: #f9faff; border-color: var(--wp-accent-solid); padding: 8px; margin: 8px 0;
-  box-shadow: 0 4px 16px rgba(79, 70, 229, 0.10); cursor: default;
+  background: #f9faff; border-color: var(--wp-accent-solid); padding: 5px 4px; margin: 6px 0;
+  box-shadow: 0 3px 14px rgba(79, 70, 229, 0.10); cursor: default;
 }
 .paper-block.sync-flash { animation: paperSyncFlash 1.8s ease-out; }
 @keyframes paperSyncFlash {
@@ -1045,7 +1052,30 @@ body.vscode-high-contrast .ext-badge-docx { background: rgba(52, 211, 153, 0.14)
 .paper-hr { border: none; border-top: 1px solid #cbd5e1; margin: 14px 0; }
 .paper-empty { text-align: center; padding: 60px 20px; color: #686b73; cursor: pointer; }
 
-.block-editor-box { display: flex; flex-direction: column; gap: 6px; font-family: "Microsoft YaHei UI", sans-serif; }
+.block-editor-box { display: flex; flex-direction: column; gap: 6px; }
+.block-editor-bar,
+.be-fmt-bar,
+.be-fmt-group,
+.be-fmt-btn,
+.be-btn,
+.be-role-select,
+.be-tbl-bar,
+.be-tbl-hint,
+.be-tbl-err,
+.live-preview-label {
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei UI", sans-serif;
+}
+.paper-page .block-editor-box select {
+  color-scheme: light;
+  background: #ffffff;
+  color: #18181b;
+  border: 1px solid #d4d4d8;
+  border-radius: 5px;
+}
+.paper-page .block-editor-box select option {
+  background: #ffffff;
+  color: #18181b;
+}
 .block-editor-bar {
   display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap;
 }
@@ -1064,13 +1094,14 @@ body.vscode-high-contrast .ext-badge-docx { background: rgba(52, 211, 153, 0.14)
 .be-btn.be-danger.arming { background: #d92d20; border-color: #d92d20; color: #ffffff; font-weight: 600; }
 
 .block-editor-ta {
-  width: 100%; min-height: 48px; padding: 8px 10px; border: 1px solid rgba(79, 70, 229, 0.42); border-radius: 6px;
+  width: 100%; min-height: 48px; padding: 6px 8px; border: 1px solid rgba(79, 70, 229, 0.42); border-radius: 6px;
   background: #ffffff; color: #111111; resize: vertical; outline: none;
-  font-family: "Times New Roman", "SimSun", "Microsoft YaHei UI", serif;
-  font-size: 15px; line-height: 1.65;
+  font-family: var(--paper-font-body);
+  font-size: var(--paper-body-size);
+  line-height: var(--paper-line-height);
 }
 .block-editor-ta.mono {
-  font-family: "Cascadia Mono", Consolas, "Microsoft YaHei UI", monospace; font-size: 13px;
+  font-family: "Cascadia Mono", Consolas, "Microsoft YaHei UI", monospace; font-size: 13px; line-height: 1.65;
 }
 .block-live-preview {
   padding: 8px 10px; border-radius: 6px; border: 1px dashed #cbd5e1; background: #ffffff;
@@ -1158,6 +1189,25 @@ body.vscode-high-contrast .ext-badge-docx { background: rgba(52, 211, 153, 0.14)
   border-color: var(--wp-accent); color: var(--wp-accent-hover);
 }
 .pb-mode-toggle:focus-visible { outline: 2px solid var(--wp-accent); outline-offset: 1px; }
+.pb-scale-toggle {
+  margin-left: 2px; height: 20px; padding: 0 7px; border-radius: 99px;
+  border: 1px solid var(--wp-border-strong);
+  background: var(--wp-surface-subtle); color: var(--wp-text-secondary);
+  font-family: inherit; font-size: 10.5px; font-weight: 600; line-height: 1;
+  font-variant-numeric: tabular-nums;
+  display: inline-flex; align-items: center; gap: 3px; white-space: nowrap;
+  cursor: pointer; transition: background .12s ease, border-color .12s ease, color .12s ease;
+}
+.pb-scale-toggle:hover {
+  background: var(--wp-surface-hover); border-color: var(--wp-accent-border); color: var(--wp-text);
+}
+.pb-scale-toggle.is-manual {
+  background: var(--wp-accent-soft); border-color: var(--wp-accent-border); color: var(--wp-accent);
+}
+.pb-scale-toggle.is-manual:hover {
+  border-color: var(--wp-accent); color: var(--wp-accent-hover);
+}
+.pb-scale-toggle:focus-visible { outline: 2px solid var(--wp-accent); outline-offset: 1px; }
 .pb-bm-pill {
   height: 20px; max-width: 175px; padding: 0 7px; border-radius: 99px;
   border: 1px solid var(--wp-accent-border);
@@ -2164,33 +2214,41 @@ body.vscode-high-contrast .rr-tick-doing.is-active { background: #6ee7b7; box-sh
 
 /* === Stage R1: WYSIWYG Inline Block Editor & Math Chip Popover === */
 .block-editor-box.is-wysiwyg-mode {
-  background: #ffffff;
-  border-color: rgba(79, 70, 229, 0.28);
-  padding: 6px 8px 8px;
+  background: transparent;
+  border-color: transparent;
+  padding: 0;
 }
 .be-wysiwyg-wrap {
   display: flex; flex-direction: column; gap: 6px;
 }
 .be-wysiwyg-surface {
   min-height: 28px;
-  padding: 6px 8px;
-  border-radius: 6px;
-  border: 1.5px solid #4f46e5;
+  padding: 3px 5px;
+  border-radius: 5px;
+  border: 1px solid #4f46e5;
   background: #ffffff;
   color: #111111;
-  box-shadow: 0 0 0 3px rgba(79, 70, 229, 0.12);
+  font-family: var(--paper-font-body);
+  font-size: var(--paper-body-size);
+  line-height: var(--paper-line-height);
+  box-shadow: 0 0 0 2.5px rgba(79, 70, 229, 0.12);
   outline: none;
   white-space: pre-wrap;
   word-break: break-word;
   cursor: text;
 }
-.be-wysiwyg-surface.paper-p { margin: 0; }
-.be-wysiwyg-surface.paper-h { margin: 2px 0; }
-.be-wysiwyg-surface.paper-caption { margin: 2px 0; }
+.be-wysiwyg-surface.paper-p { margin: 0; text-indent: var(--paper-indent); text-align: justify; }
+.be-wysiwyg-surface.paper-p.no-indent { text-indent: 0; }
+.be-wysiwyg-surface.paper-h { margin: 2px 0; font-weight: 700; color: #18181b; }
+.be-wysiwyg-surface.paper-h1 { font-family: var(--paper-font-h1); font-size: var(--paper-h1-size); text-align: var(--paper-h1-align); font-weight: 700; margin: 2px 0; }
+.be-wysiwyg-surface.paper-h2 { font-family: var(--paper-font-h2); font-size: var(--paper-h2-size); text-align: var(--paper-h2-align); font-weight: 700; margin: 2px 0; }
+.be-wysiwyg-surface.paper-h3 { font-family: var(--paper-font-h3); font-size: var(--paper-h3-size); text-align: var(--paper-h3-align); font-weight: 700; margin: 2px 0; }
+.be-wysiwyg-surface.paper-h4 { font-family: var(--paper-font-h3); font-size: var(--paper-body-size); font-weight: 700; margin: 2px 0; }
+.be-wysiwyg-surface.paper-caption { font-family: var(--paper-font-body); font-size: calc(var(--paper-body-size) * 0.875); line-height: 1.5; text-align: center; text-indent: 0; margin: 2px 0; }
 .wys-chip {
-  display: inline-flex; align-items: center; gap: 2px;
-  padding: 0 4px; margin: 0 2px; border-radius: 4px;
-  text-indent: 0; vertical-align: baseline; user-select: none;
+  display: inline-flex; align-items: baseline; gap: 2px;
+  padding: 0 3px; margin: 0 1px; border-radius: 4px;
+  text-indent: 0; vertical-align: baseline; line-height: normal; user-select: none;
   transition: background .12s, border-color .12s;
 }
 .wys-math-chip,
@@ -2210,6 +2268,12 @@ body.vscode-high-contrast .rr-tick-doing.is-active { background: #6ee7b7; box-sh
 .wys-math-chip math,
 .wys-docx-math-chip math {
   font-family: "Cambria Math", "STIX Two Math", STIXTwoMath-Regular, "Latin Modern Math", "Apple Symbols", "Times New Roman", serif;
+  font-size: 1.01em;
+  color: inherit;
+}
+.wys-math-chip .katex,
+.wys-docx-math-chip .katex {
+  font-size: 1.02em;
 }
 .wys-link-chip {
   background: rgba(37, 99, 235, 0.08);

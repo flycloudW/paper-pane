@@ -1453,14 +1453,14 @@
     const mt = Math.max(0.5, Math.min(6.0, Number(p.margin_top_cm) || 2.54));
     const mb = Math.max(0.5, Math.min(6.0, Number(p.margin_bottom_cm) || 2.54));
     const avgXCm = (ml + mr) / 2;
-    const padXMaxPx = Math.round(Math.max(24, Math.min(126, avgXCm * PX_PER_CM)));
-    const padXPct = Math.max(4.5, Math.min(11.5, (avgXCm / 21.0) * 65)).toFixed(2);
+    const padXMaxPx = Math.round(Math.max(28, Math.min(132, avgXCm * PX_PER_CM)));
     const padTopPx = Math.round(Math.max(18, Math.min(48, mt * PX_PER_CM * 0.35)));
     const padBotPx = Math.round(Math.max(16, Math.min(44, mb * PX_PER_CM * 0.32)));
     const pageTarget = (sheetEl.closest && sheetEl.closest('.paper-page')) || sheetEl;
-    pageTarget.style.setProperty('--page-pad-x', `clamp(20px, ${padXPct}%, ${padXMaxPx}px)`);
+    pageTarget.style.setProperty('--page-pad-x', `${padXMaxPx}px`);
     pageTarget.style.setProperty('--page-pad-top', `${padTopPx}px`);
     pageTarget.style.setProperty('--page-pad-bottom', `${padBotPx}px`);
+    pageTarget.style.setProperty('--page-pad-x-px', `${padXMaxPx}px`);
     if (typeof getComputedStyle === 'function') {
       const padL = parseFloat(getComputedStyle(pageTarget).paddingLeft);
       if (Number.isFinite(padL) && padL > 0) {

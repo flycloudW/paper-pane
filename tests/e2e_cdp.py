@@ -2435,6 +2435,155 @@ def verify_cross_ref_ctrl_click(cdp, work_dir: Path):
     print("CROSS_REF_CTRL_CLICK_E2E_PASSED")
 
 
+def verify_narrow_a4_scale_and_edit_typography(cdp, work_dir: Path):
+    doc = work_dir / "narrow_a4_typography.md"
+    parts = [
+        "# 第三章 固定 A4 等比缩放与排版一致性验证\n",
+        "本章用于验证在侧栏窄屏条件下保持真实 A4 纸宽与物理页边距不压缩行长，同时在双击段落进入原地所见即所得编辑态时维持与阅读态完全一致的字体字号、行高与首行缩进；其中衰减系数 $\\alpha = 0.25$、正则化系数 $\\lambda = 10^{-3}$ 及决定系数 $R^2 = 0.942$ 均应平齐基线呈现。\n",
+        "$$\\hat{\\mathbf{x}} = \\arg\\min_{\\mathbf{x} \\ge 0} \\frac{1}{2}\\|\\mathbf{A}\\mathbf{x} - \\mathbf{y}\\|_2^2 + \\lambda \\|\\mathbf{x}\\|_1 \\tag{3-1}$$\n",
+        "表 3-1 不同基准方法定量对比\n\n"
+        "| 方法名称 | 均方误差 MSE | 决定系数 R2 |\n"
+        "| :---: | :---: | :---: |\n"
+        "| 基准方法 A | 0.418 | 0.762 |\n"
+        "| 正则化方法 B | 0.246 | 0.889 |\n"
+        "| 迭代优化方法 C | 0.132 | 0.958 |\n",
+    ]
+    for i in range(1, 13):
+        parts.append(
+            f"## 3.{i} 实验分析与讨论第 {i} 节\n\n"
+            + (f"第 {i} 节用于构造稳定的多页 A4 纸面内容，检验缩窄侧栏后页数、断行高度与行内公式 $\\alpha_{i} + \\beta_{i} = 1$ 保持严格比例一致。" * 3)
+            + "\n"
+        )
+    doc.write_text("\n".join(parts), encoding="utf-8")
+
+    cdp.eval(f"""(() => {{
+      const bar = document.getElementById('pathInputBar');
+      if (bar.classList.contains('hidden')) document.getElementById('btnTogglePathEdit').click();
+      document.getElementById('filePathInput').value = {json.dumps(str(doc))};
+      document.getElementById('btnOpenPath').click();
+    }})()""")
+    wait_for(
+        cdp,
+        "document.getElementById('fileNameLabel')?.textContent === 'narrow_a4_typography.md'"
+        " && document.querySelectorAll('.paper-page-break').length >= 1"
+        " && document.querySelectorAll('.paper-block.paper-type-math math').length >= 1",
+    )
+    time.sleep(0.25)
+
+    wide = cdp.eval("""(() => {
+      const page = document.querySelector('.paper-page');
+      const p = document.querySelector('.paper-block.paper-type-paragraph .paper-p');
+      const cs = getComputedStyle(p);
+      return {
+        pageW: page.offsetWidth,
+        zoom: parseFloat(getComputedStyle(page).zoom) || 1,
+        hasScaleBtn: Boolean(document.querySelector('#paperPageBadge .pb-scale-toggle')),
+        totalPages: document.querySelectorAll('.paper-page-break').length + 1,
+        fontFamily: cs.fontFamily,
+        fontSize: parseFloat(cs.fontSize),
+        lineHeight: parseFloat(cs.lineHeight),
+        clientWidth: p.clientWidth,
+        offsetHeight: p.offsetHeight,
+      };
+    })()""")
+    print("WIDE_A4_METRICS:", json.dumps(wide, ensure_ascii=False))
+    assert wide["pageW"] == 794 and abs(wide["zoom"] - 1.0) < 0.01 and not wide["hasScaleBtn"], wide
+    assert wide["totalPages"] >= 2 and wide["offsetHeight"] >= 50, wide
+
+    # Double-click paragraph #1 -> verify 1:1 edit typography parity & minimal line reflow
+    cdp.eval("document.getElementById('paperCanvas').scrollTop = 0; document.querySelector('.paper-block.paper-type-paragraph').dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));")
+    wait_for(cdp, "Boolean(document.querySelector('.be-wysiwyg-surface[contenteditable=\"true\"]'))")
+    time.sleep(0.2)
+    edit = cdp.eval("""(() => {
+      const s = document.querySelector('.be-wysiwyg-surface');
+      const cs = getComputedStyle(s);
+      return {
+        fontFamily: cs.fontFamily,
+        fontSize: parseFloat(cs.fontSize),
+        lineHeight: parseFloat(cs.lineHeight),
+        clientWidth: s.clientWidth,
+        mathChips: s.querySelectorAll('.wys-math-chip math').length,
+      };
+    })()""")
+    print("EDIT_TYPOGRAPHY_METRICS:", json.dumps(edit, ensure_ascii=False))
+    assert edit["fontFamily"] == wide["fontFamily"] and "Microsoft YaHei" not in edit["fontFamily"], (wide, edit)
+    assert abs(edit["fontSize"] - wide["fontSize"]) <= 0.5 and abs(edit["lineHeight"] - wide["lineHeight"]) <= 1.0, (wide, edit)
+    assert abs(edit["clientWidth"] - wide["clientWidth"]) <= 12 and edit["mathChips"] >= 3, (wide, edit)
+    cdp.shot(SHOT_DIR / "23b_edit_typography_parity.png")
+    cdp.eval("document.querySelector('.block-editor-bar [data-act=\"cancel\"]').click()")
+    wait_for(cdp, "!document.querySelector('.block-editor-box') && document.querySelectorAll('.paper-page-break').length >= 1")
+
+    # Shrink viewport to narrow sidebar (460x900) and verify true fixed-A4 proportional scaling
+    cdp.send("Page.bringToFront")
+    cdp.send("Emulation.setDeviceMetricsOverride", {"width": 460, "height": 900, "deviceScaleFactor": 1, "mobile": False})
+    try:
+        wait_for(
+            cdp,
+            "(parseFloat(getComputedStyle(document.querySelector('.paper-page')).zoom) || 1) < 0.65"
+            " && Boolean(document.querySelector('#paperPageBadge .pb-scale-toggle'))",
+        )
+        time.sleep(0.35)
+        narrow = cdp.eval("""(() => {
+          const sc = document.getElementById('paperCanvas');
+          sc.scrollTop = 0;
+          const page = document.querySelector('.paper-page');
+          const p = document.querySelector('.paper-block.paper-type-paragraph .paper-p');
+          const btn = document.querySelector('#paperPageBadge .pb-scale-toggle');
+          return {
+            pageW: page.offsetWidth,
+            zoom: parseFloat(getComputedStyle(page).zoom) || 1,
+            scrollWidth: sc.scrollWidth,
+            clientWidth: sc.clientWidth,
+            noHorizOverflow: sc.scrollWidth <= sc.clientWidth + 2,
+            offsetHeight: p.offsetHeight,
+            totalPages: document.querySelectorAll('.paper-page-break').length + 1,
+            scaleBtnTxt: btn ? btn.textContent.trim() : '',
+          };
+        })()""")
+        print("NARROW_A4_METRICS:", json.dumps(narrow, ensure_ascii=False))
+        assert narrow["pageW"] == 794 and 0.45 <= narrow["zoom"] < 0.65, narrow
+        assert narrow["noHorizOverflow"], narrow
+        assert abs(narrow["offsetHeight"] - wide["offsetHeight"]) <= 6, (wide, narrow)
+        assert narrow["totalPages"] == wide["totalPages"], (wide, narrow)
+        m_pct = re.search(r"(\d+)%", narrow["scaleBtnTxt"])
+        assert m_pct and 48 <= int(m_pct.group(1)) <= 60, narrow
+        cdp.shot(SHOT_DIR / "23_a4_narrow_proportional_fit.png")
+
+        # Toggle to 100% original size (manual horizontal scroll) -> left edge reachable -> toggle back to fit
+        cdp.eval("document.querySelector('#paperPageBadge .pb-scale-toggle').click()")
+        wait_for(
+            cdp,
+            "Math.abs((parseFloat(getComputedStyle(document.querySelector('.paper-page')).zoom) || 1) - 1) < 0.01"
+            " && document.getElementById('paperCanvas').classList.contains('is-paper-manual-100')"
+            " && document.getElementById('paperCanvas').scrollWidth > document.getElementById('paperCanvas').clientWidth + 100"
+            " && document.querySelector('#paperPageBadge .pb-scale-toggle').textContent.includes('100%')",
+        )
+        left_ok = cdp.eval("""(() => {
+          const sc = document.getElementById('paperCanvas');
+          const page = document.querySelector('.paper-page');
+          sc.scrollLeft = 0;
+          return page.getBoundingClientRect().left >= sc.getBoundingClientRect().left - 1;
+        })()""")
+        assert left_ok, "Left edge of 100% A4 page was cut off at scrollLeft=0!"
+        cdp.eval("document.querySelector('#paperPageBadge .pb-scale-toggle').click()")
+        wait_for(
+            cdp,
+            "(parseFloat(getComputedStyle(document.querySelector('.paper-page')).zoom) || 1) < 0.65"
+            " && !document.getElementById('paperCanvas').classList.contains('is-paper-manual-100')"
+            " && document.getElementById('paperCanvas').scrollWidth <= document.getElementById('paperCanvas').clientWidth + 2"
+            " && localStorage.getItem('pp_paper_zoom_mode_v1') === 'fit'",
+        )
+    finally:
+        cdp.send("Page.bringToFront")
+        cdp.send("Emulation.clearDeviceMetricsOverride")
+    wait_for(
+        cdp,
+        "Math.abs((parseFloat(getComputedStyle(document.querySelector('.paper-page')).zoom) || 1) - 1) < 0.01"
+        " && !document.querySelector('#paperPageBadge .pb-scale-toggle')",
+    )
+    print("NARROW_A4_SCALE_AND_EDIT_TYPOGRAPHY_E2E_PASSED")
+
+
 def main():
     assert SAMPLE_MD.exists(), f"Missing sample fixture: {SAMPLE_MD}"
     assert EDGE_BIN.exists(), f"Missing browser binary: {EDGE_BIN}"
@@ -2473,6 +2622,7 @@ def main():
         verify_seamless_hot_reload(cdp, work_dir)
         verify_docx_formula_audit_and_table_math(cdp, work_dir, base_url)
         verify_cross_ref_ctrl_click(cdp, work_dir)
+        verify_narrow_a4_scale_and_edit_typography(cdp, work_dir)
         verify_real_word_render(base_url, work_dir)
 
         assert len(cdp.errors) == 0, f"Console/JS errors: {cdp.errors}"
