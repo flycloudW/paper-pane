@@ -2614,9 +2614,9 @@ def verify_proposal_dblclick_wysiwyg_tweak(cdp, work_dir: Path, base_url: str):
         assert json.loads(resp.read().decode("utf-8"))["ok"]
     wait_for(cdp, "Boolean(document.querySelector('.prop-review-card .prop-diff-slot.is-tweakable .prop-diff-box'))")
 
-    # Double-click directly on the proposal diff box (NOT clicking .prop-btn-tweak!)
+    # Double-click directly on the proposal diff box -> single-box in-place track-changes editor!
     cdp.eval("document.querySelector('.prop-review-card .prop-diff-box').dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))")
-    wait_for(cdp, "Boolean(document.querySelector('.prop-review-card .prop-tweak-box .be-wysiwyg-surface[contenteditable=\"true\"]'))")
+    wait_for(cdp, "Boolean(document.querySelector('.prop-review-card .prop-tweak-box .be-wysiwyg-surface.is-track-changes[contenteditable=\"true\"]'))")
     md_st = cdp.eval("""(() => {
       const card = document.querySelector('.prop-review-card');
       const p = card.closest('.paper-block').querySelector('.paper-p');
@@ -2624,39 +2624,47 @@ def verify_proposal_dblclick_wysiwyg_tweak(cdp, work_dir: Path, base_url: str):
       const pCs = getComputedStyle(p);
       const sCs = getComputedStyle(surf);
       return {
-        diffVisible: !card.querySelector('.prop-diff-slot').classList.contains('hidden'),
-        hasLiveBar: Boolean(card.querySelector('.prop-live-diff-bar')),
-        delRestorable: card.querySelectorAll('.prop-diff-slot .prop-diff-del-restorable').length,
+        diffHidden: card.querySelector('.prop-diff-slot').classList.contains('hidden'),
+        tcDels: surf.querySelectorAll('.wys-tc-del').length,
+        tcAdds: surf.querySelectorAll('.wys-tc-add').length,
         outerActsHidden: card.querySelector(':scope > .prop-acts').classList.contains('hidden'),
         fontMatch: pCs.fontFamily === sCs.fontFamily && Math.abs(parseFloat(pCs.fontSize) - parseFloat(sCs.fontSize)) <= 0.5,
         mathChips: surf.querySelectorAll('.wys-math-chip math').length,
-        modeBtnTxt: card.querySelector('.prop-tweak-mode-btn')?.textContent?.trim() || '',
+        modeBtnTxt: card.querySelector('.prop-tweak-mode-btn:not(.prop-tc-refresh-btn)')?.textContent?.trim() || '',
       };
     })()""")
-    assert md_st["diffVisible"] and md_st["hasLiveBar"] and md_st["delRestorable"] >= 1 and md_st["outerActsHidden"] and md_st["fontMatch"] and md_st["mathChips"] == 2 and md_st["modeBtnTxt"] == "源码", md_st
+    assert md_st["diffHidden"] and md_st["tcDels"] >= 1 and md_st["tcAdds"] >= 1 and md_st["outerActsHidden"] and md_st["fontMatch"] and md_st["mathChips"] == 2 and md_st["modeBtnTxt"] == "源码", md_st
 
-    # Clicking a red deleted span restores it directly into the WYSIWYG tweak box & live-updates diff above
-    del_txt = cdp.eval("document.querySelector('.prop-review-card .prop-diff-del-restorable').textContent")
-    cdp.eval("document.querySelector('.prop-review-card .prop-diff-del-restorable').click()")
-    wait_for(cdp, f"document.querySelector('.prop-review-card .prop-tweak-ta').value.includes({json.dumps(del_txt)})")
+    # 1a. Click a pure green addition ('线性时不变') -> remove it in place via [✕ 去掉新增]
+    cdp.eval("document.querySelector('.prop-review-card .wys-tc-add').click()")
+    wait_for(cdp, "Boolean(document.querySelector('.prop-review-card .prop-tc-bar:not(.hidden) [data-tc-act=\"drop\"]'))")
+    cdp.eval("document.querySelector('.prop-review-card .prop-tc-bar [data-tc-act=\"drop\"]').click()")
+    wait_for(cdp, "!document.querySelector('.prop-review-card .prop-tweak-ta').value.includes('线性时不变')")
 
-    # Toggle to 源码 and back to 可视化, then tweak inline -> live diff updates -> accept via Ctrl+Enter
-    cdp.eval("document.querySelector('.prop-review-card .prop-tweak-mode-btn').click()")
+    # 1b. Click red deleted span ('系统') -> restore IN PLACE via [↩ 恢复原文] (must sit at exact original spot!)
+    cdp.eval("document.querySelector('.prop-review-card .wys-tc-del').click()")
+    wait_for(cdp, "Boolean(document.querySelector('.prop-review-card .prop-tc-bar:not(.hidden) [data-tc-act=\"restore\"]'))")
+    cdp.eval("document.querySelector('.prop-review-card .prop-tc-bar [data-tc-act=\"restore\"]').click()")
+    wait_for(cdp, "document.querySelector('.prop-review-card .prop-tweak-ta').value.includes('共同决定系统输出')")
+
+    # 1c. Refresh track-changes diff + toggle 源码/可视化 + direct typing + Ctrl+Enter accept
+    cdp.eval("document.querySelector('.prop-review-card .prop-tc-refresh-btn').click()")
+    wait_for(cdp, "Boolean(document.querySelector('.prop-review-card .be-wysiwyg-surface.is-track-changes'))")
+    cdp.eval("document.querySelector('.prop-review-card .prop-tweak-mode-btn:not(.prop-tc-refresh-btn)').click()")
     wait_for(cdp, "!document.querySelector('.prop-review-card .prop-tweak-ta').classList.contains('hidden')")
-    cdp.eval("document.querySelector('.prop-review-card .prop-tweak-mode-btn').click()")
+    cdp.eval("document.querySelector('.prop-review-card .prop-tweak-mode-btn:not(.prop-tc-refresh-btn)').click()")
     wait_for(cdp, "document.querySelector('.prop-review-card .prop-tweak-ta').classList.contains('hidden')")
     cdp.eval("""(() => {
       const surf = document.querySelector('.prop-review-card .prop-tweak-box .be-wysiwyg-surface');
-      surf.appendChild(document.createTextNode('（双击直改）'));
+      surf.appendChild(document.createTextNode('（单框修订）'));
       surf.dispatchEvent(new Event('input', { bubbles: true }));
+      surf.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true }));
     })()""")
-    wait_for(cdp, "document.querySelector('.prop-review-card .prop-diff-slot').textContent.includes('（双击直改）')")
-    cdp.eval("document.querySelector('.prop-review-card .prop-tweak-box .be-wysiwyg-surface').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true }))")
-    wait_for(cdp, "document.querySelectorAll('.prop-review-card').length === 0 && document.getElementById('paperSheet').textContent.includes('（双击直改）')")
+    wait_for(cdp, "document.querySelectorAll('.prop-review-card').length === 0 && document.getElementById('paperSheet').textContent.includes('（单框修订）')")
     saved_md = md_f.read_text(encoding="utf-8")
-    assert "（双击直改）" in saved_md and "$h(t)$" in saved_md and "$x(t)$" in saved_md, saved_md
+    assert "共同决定系统输出" in saved_md and "线性时不变" not in saved_md and "（单框修订）" in saved_md and "$h(t)$" in saved_md and "$x(t)$" in saved_md, saved_md
 
-    # 2. Native .docx proposal with mixed untouched ⟦公式1⟧ + AI-edited $...$: double-click -> visual edit both -> accept
+    # 2. Native .docx proposal: single-box track-changes with untouched ⟦公式1⟧ + paired [红删 β₂][绿增 β_eff]
     docx_f = work_dir / "prop_dblclick_docx.docx"
     W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
     M = "http://schemas.openxmlformats.org/officeDocument/2006/math"
@@ -2693,7 +2701,10 @@ def verify_proposal_dblclick_wysiwyg_tweak(cdp, work_dir: Path, base_url: str):
         assert json.loads(resp.read().decode("utf-8"))["ok"]
     wait_for(cdp, "Boolean(document.querySelector('.prop-review-card .prop-diff-box'))")
     cdp.eval("document.querySelector('.prop-review-card .prop-diff-box').dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))")
-    wait_for(cdp, "document.querySelectorAll('.prop-review-card .prop-tweak-box .wys-docx-math-chip').length === 1 && document.querySelectorAll('.prop-review-card .prop-tweak-box .wys-math-chip').length === 1")
+    wait_for(cdp, "document.querySelector('.prop-review-card .prop-diff-slot').classList.contains('hidden') && document.querySelectorAll('.prop-review-card .prop-tweak-box .wys-docx-math-chip').length === 1 && document.querySelectorAll('.prop-review-card .prop-tweak-box .wys-math-chip').length === 1 && document.querySelectorAll('.prop-review-card .prop-tweak-box .wys-tc-del').length === 1")
+    # Click the paired red deleted β₂ chip -> contextual hunk toolbar highlights BOTH [β₂][β_eff]
+    cdp.eval("document.querySelector('.prop-review-card .prop-tweak-box .wys-tc-del').click()")
+    wait_for(cdp, "Boolean(document.querySelector('.prop-review-card .prop-tc-bar:not(.hidden) [data-tc-act=\"restore\"]')) && Boolean(document.querySelector('.prop-review-card .prop-tc-bar [data-tc-act=\"accept-add\"]')) && Boolean(document.querySelector('.prop-review-card .prop-tc-bar [data-tc-act=\"drop\"]'))")
     time.sleep(0.15)
     cdp.shot(SHOT_DIR / "25_proposal_dblclick_wysiwyg_tweak.png")
 

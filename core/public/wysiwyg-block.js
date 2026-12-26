@@ -718,6 +718,7 @@
       }
       if (n.nodeType !== 1) continue;
       const wysKind = n.dataset && n.dataset.wysKind;
+      if (wysKind === 'tc-del') continue;
       if (wysKind === 'math') {
         const tex = String(n.dataset.wysTex || '').trim();
         if (!tex) continue;
@@ -1731,7 +1732,7 @@
   function createWysiwygController(opts) {
     const {
       block, isDocx = false, isTex = false, initialRole = '',
-      allowInlineLatexInDocx = false, commitOnSave = true,
+      allowInlineLatexInDocx = false, commitOnSave = true, trackChanges = null,
       renderInlineMathHtml, sanitizeDocxMathHtml,
       inlineMaths = null, extraOmmls = null, extraMathmls = null, extraLatexs = null,
       bodyIndex = -1, docPath = '',
@@ -1769,8 +1770,18 @@
 
     let mathPop = null;
 
+    const pruneEmptyTcAddSpans = () => {
+      const sel = window.getSelection ? window.getSelection() : null;
+      const anchor = (sel && sel.rangeCount > 0) ? sel.anchorNode : null;
+      surface.querySelectorAll('.wys-tc-add').forEach((sp) => {
+        if (anchor && sp.contains(anchor)) return;
+        if (!hasMeaningfulContent(sp) && sp.parentNode) sp.parentNode.removeChild(sp);
+      });
+    };
+
     const syncNow = () => {
       if (mathPop) mathPop.closeIfDetached();
+      if (trackChanges) pruneEmptyTcAddSpans();
       const nextRaw = serializeSurfaceToRaw(surface, meta, { isHeading: isEffectiveHeading() });
       const effRole = String(curRole || '').toLowerCase();
       const isEffParagraph = effRole === 'paragraph' || (!effRole && meta.blockType === 'paragraph');
@@ -1808,13 +1819,108 @@
       },
     });
 
-    const populateSurface = (m) => {
+    const buildEditableFragment = (rawText) => {
+      let s = String(rawText ?? '').replace(/\r\n/g, '\n');
+      if (isEffectiveHeading()) s = s.replace(/\n+/g, ' ');
+      const frag = document.createDocumentFragment();
+      if (!s) return frag;
+      if (meta.kind === 'docx') {
+        if (hasBalancedDocxTags(s) && !hasUnrecognizedHtmlInDocx(s, docxInlineLatex)) {
+          appendDocxNodes(frag, s, ctx);
+        } else {
+          appendDocxPasteTokens(frag, s.replace(/<\/?(?:b|i|sup|sub)>/gi, ''), ctx, { collapseNewlines: isEffectiveHeading() });
+        }
+      } else if (meta.kind === 'tex') {
+        appendTexNodes(frag, s, ctx);
+      } else {
+        appendMarkdownNodes(frag, s, ctx);
+      }
+      return frag;
+    };
+
+    const populatePlainSurface = (m) => {
       surface.textContent = '';
       if (m.kind === 'docx') appendDocxNodes(surface, m.body, ctx);
       else if (m.kind === 'tex') appendTexNodes(surface, m.body, ctx);
       else appendMarkdownNodes(surface, m.body, ctx);
-      surface.className = computeSurfaceClass(m, curRole, m.body);
+      surface.className = computeSurfaceClass(m, curRole, m.body) + (trackChanges ? ' is-track-changes' : '');
       surface.setAttribute('aria-multiline', isEffectiveHeading() ? 'false' : 'true');
+    };
+
+    const makeTcDelChip = (rawSeg, pairId) => {
+      const sp = document.createElement('span');
+      sp.className = 'wys-chip wys-tc-del';
+      sp.contentEditable = 'false';
+      sp.dataset.wysKind = 'tc-del';
+      sp.dataset.wysRaw = String(rawSeg || '');
+      if (pairId) sp.dataset.tcPair = pairId;
+      sp.title = '原文已删：单击选「用回原文 / 删去」，双击直接原地恢复';
+      if (trackChanges && typeof trackChanges.renderDeletedHtml === 'function') {
+        sp.innerHTML = trackChanges.renderDeletedHtml(rawSeg);
+      } else {
+        sp.textContent = String(rawSeg || '');
+      }
+      return sp;
+    };
+
+    const renderTcOpsIntoSurface = (m, ops) => {
+      surface.textContent = '';
+      let pairSeq = 0;
+      for (let i = 0; i < ops.length; i++) {
+        const op = ops[i];
+        if (!op || !op.text) continue;
+        if (op.kind === 'del') {
+          const nextOp = ops[i + 1];
+          const pairId = (nextOp && nextOp.kind === 'add' && nextOp.text) ? `p${++pairSeq}` : '';
+          surface.appendChild(makeTcDelChip(op.text, pairId));
+          if (pairId) {
+            const addSp = document.createElement('span');
+            addSp.className = 'wys-tc-add';
+            addSp.dataset.tc = 'add';
+            addSp.dataset.tcPair = pairId;
+            addSp.title = 'AI 新增：可直接改字，或点选下方操作去掉/保留';
+            addSp.appendChild(buildEditableFragment(nextOp.text));
+            surface.appendChild(addSp);
+            i++;
+          }
+        } else if (op.kind === 'add') {
+          const addSp = document.createElement('span');
+          addSp.className = 'wys-tc-add';
+          addSp.dataset.tc = 'add';
+          addSp.title = 'AI 新增：可直接改字，或点选下方操作去掉/保留';
+          addSp.appendChild(buildEditableFragment(op.text));
+          surface.appendChild(addSp);
+        } else {
+          surface.appendChild(buildEditableFragment(op.text));
+        }
+      }
+      surface.className = computeSurfaceClass(m, curRole, m.body) + ' is-track-changes';
+      surface.setAttribute('aria-multiline', isEffectiveHeading() ? 'false' : 'true');
+    };
+
+    const populateSurface = (m) => {
+      if (!trackChanges || typeof trackChanges.computeOps !== 'function') {
+        populatePlainSurface(m);
+        return;
+      }
+      let baseBody = String(trackChanges.baseRaw ?? '').replace(/\r\n/g, '\n');
+      if (m.prefix && baseBody.startsWith(m.prefix)) baseBody = baseBody.slice(m.prefix.length);
+      else if (m.kind === 'md' && m.blockType === 'heading') baseBody = baseBody.replace(/^#{1,6}\s+/, '');
+      if (m.suffix && baseBody.endsWith(m.suffix)) baseBody = baseBody.slice(0, baseBody.length - m.suffix.length);
+      populatePlainSurface(m);
+      const expected = serializeSurfaceToRaw(surface, m, { isHeading: isEffectiveHeading() });
+      const ops = trackChanges.computeOps(baseBody, m.body);
+      renderTcOpsIntoSurface(m, ops);
+      const actual = serializeSurfaceToRaw(surface, m, { isHeading: isEffectiveHeading() });
+      if (actual !== expected) {
+        const coarse = [];
+        if (baseBody && baseBody !== m.body) coarse.push({ kind: 'del', text: baseBody });
+        if (m.body) coarse.push({ kind: baseBody === m.body ? 'eq' : 'add', text: m.body });
+        renderTcOpsIntoSurface(m, coarse);
+        if (serializeSurfaceToRaw(surface, m, { isHeading: isEffectiveHeading() }) !== expected) {
+          populatePlainSurface(m);
+        }
+      }
     };
 
     populateSurface(meta);
@@ -1822,7 +1928,7 @@
     surface.addEventListener('input', syncNow);
     surface.addEventListener('mousedown', (e) => {
       const chip = e.target && e.target.closest ? e.target.closest('.wys-chip') : null;
-      if (chip && surface.contains(chip) && (chip.dataset.wysKind === 'math' || chip.dataset.wysKind === 'docx-math')) {
+      if (chip && surface.contains(chip) && (chip.dataset.wysKind === 'math' || chip.dataset.wysKind === 'docx-math' || chip.dataset.wysKind === 'tc-del')) {
         e.preventDefault();
       }
     });
@@ -2112,18 +2218,7 @@
       if (!s) return false;
       if (isEffectiveHeading()) s = s.replace(/\n+/g, ' ');
       if (mathPop.isOpen()) mathPop.close({ revert: true, focusSurface: false });
-      const frag = document.createDocumentFragment();
-      if (meta.kind === 'docx') {
-        if (hasBalancedDocxTags(s) && !hasUnrecognizedHtmlInDocx(s, docxInlineLatex)) {
-          appendDocxNodes(frag, s, ctx);
-        } else {
-          appendDocxPasteTokens(frag, s.replace(/<\/?(?:b|i|sup|sub)>/gi, ''), ctx, { collapseNewlines: isEffectiveHeading() });
-        }
-      } else if (meta.kind === 'tex') {
-        appendTexNodes(frag, s, ctx);
-      } else {
-        appendMarkdownNodes(frag, s, ctx);
-      }
+      const frag = buildEditableFragment(s);
       const last = frag.lastChild;
       if (!last) return false;
       const range = getSafeRangeInSurface(surface);
@@ -2142,6 +2237,62 @@
       return true;
     };
 
+    const resolveTcHunk = (action, delEl, addEl) => {
+      if (mathPop.isOpen()) mathPop.close({ revert: true, focusSurface: false });
+      const hasDel = Boolean(delEl && delEl.isConnected && surface.contains(delEl));
+      const hasAdd = Boolean(addEl && addEl.isConnected && surface.contains(addEl));
+      if (!hasDel && !hasAdd) return false;
+      const anchorEl = hasDel ? delEl : addEl;
+      const parent = anchorEl.parentNode;
+      if (!parent) return false;
+      let caretTarget = null;
+      const fallbackPrev = anchorEl.previousSibling;
+
+      if (action === 'restore' && hasDel) {
+        const frag = buildEditableFragment(delEl.dataset.wysRaw || '');
+        caretTarget = frag.lastChild;
+        parent.insertBefore(frag, delEl);
+        delEl.remove();
+        if (hasAdd) addEl.remove();
+      } else if (action === 'accept-add') {
+        if (hasDel) delEl.remove();
+        if (hasAdd) {
+          caretTarget = addEl.lastChild;
+          unwrapElement(addEl);
+        }
+      } else if (action === 'drop') {
+        if (hasDel) delEl.remove();
+        if (hasAdd) addEl.remove();
+      } else {
+        return false;
+      }
+
+      const sel = window.getSelection ? window.getSelection() : null;
+      if (sel) {
+        const r = document.createRange();
+        if (caretTarget && surface.contains(caretTarget)) {
+          r.setStartAfter(caretTarget);
+        } else if (fallbackPrev && surface.contains(fallbackPrev)) {
+          r.setStartAfter(fallbackPrev);
+        } else {
+          r.selectNodeContents(surface);
+          r.collapse(true);
+        }
+        r.collapse(true);
+        sel.removeAllRanges();
+        sel.addRange(r);
+      }
+      surface.focus();
+      syncNow();
+      return true;
+    };
+
+    const refreshTrackChanges = () => {
+      if (!trackChanges) return false;
+      const curRaw = serializeSurfaceToRaw(surface, meta, { keepEmptyAffixes: true, isHeading: isEffectiveHeading() });
+      return syncFromRaw(curRaw);
+    };
+
     wrap.appendChild(surface);
     wrap.appendChild(mathPop.el);
 
@@ -2154,6 +2305,8 @@
       updateRoleClass,
       focus,
       insertRawAtCaret,
+      resolveTcHunk,
+      refreshTrackChanges,
       isPopOpen: () => mathPop.isOpen(),
       isPopCommitting: () => mathPop.isCommitting(),
       flushPopBeforeCommit: () => mathPop.flushBeforeCommit(),

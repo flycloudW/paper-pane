@@ -209,25 +209,6 @@
       sp.className = op.kind === 'del' ? 'prop-diff-del' : (op.kind === 'add' ? 'prop-diff-add' : 'prop-diff-eq');
       if (renderSeg) sp.innerHTML = renderSeg(op.text);
       else sp.textContent = op.text;
-      if (op.kind === 'del' && opts && typeof opts.onRestoreDeleted === 'function') {
-        sp.classList.add('prop-diff-del-restorable');
-        sp.setAttribute('role', 'button');
-        sp.tabIndex = 0;
-        sp.title = '点击将这段被删原文插回下方微调框光标处';
-        sp.addEventListener('mousedown', (e) => e.preventDefault());
-        sp.addEventListener('click', (e) => {
-          e.preventDefault();
-          e.stopPropagation();
-          opts.onRestoreDeleted(op.text);
-        });
-        sp.addEventListener('keydown', (e) => {
-          if (e.key === 'Enter' || e.key === ' ') {
-            e.preventDefault();
-            e.stopPropagation();
-            opts.onRestoreDeleted(op.text);
-          }
-        });
-      }
       box.appendChild(sp);
     }
     return box;
@@ -404,13 +385,18 @@
     headLeft.className = 'prop-tweak-head-left';
     const lbl = document.createElement('span');
     lbl.className = 'prop-tweak-label';
-    lbl.textContent = '✎ 直接微调提案';
+    lbl.textContent = '✎ 原地修订';
     const hint = document.createElement('span');
     hint.className = 'prop-tweak-hint';
     headLeft.append(lbl, hint);
     const tools = document.createElement('div');
     tools.className = 'prop-tweak-tools';
     head.append(headLeft, tools);
+
+    const tcBar = document.createElement('div');
+    tcBar.className = 'prop-tc-bar hidden';
+    tcBar.setAttribute('role', 'toolbar');
+    tcBar.setAttribute('aria-label', '单处改动快速取舍');
 
     const row = document.createElement('div');
     row.className = 'prop-acts';
@@ -430,6 +416,89 @@
     let syncingFromWys = false;
     let fmtGroup = null;
     let modeBtn = null;
+    let refreshDiffBtn = null;
+    let activeTcDel = null;
+    let activeTcAdd = null;
+
+    const snipText = (s, n = 12) => {
+      const t = String(s || '').replace(/\s+/g, ' ').trim();
+      return t.length > n ? `${t.slice(0, n)}…` : t;
+    };
+
+    const findPairedHunk = (el) => {
+      if (!el || !wysCtrl || !wysCtrl.surfaceEl.contains(el)) return { delEl: null, addEl: null };
+      if (el.classList.contains('wys-tc-del')) {
+        const pid = el.dataset.tcPair;
+        const nxt = el.nextSibling;
+        const paired = Boolean(pid && nxt && nxt.nodeType === 1 && nxt.classList.contains('wys-tc-add') && nxt.dataset.tcPair === pid);
+        return { delEl: el, addEl: paired ? nxt : null };
+      }
+      if (el.classList.contains('wys-tc-add')) {
+        const pid = el.dataset.tcPair;
+        const prev = el.previousSibling;
+        const paired = Boolean(pid && prev && prev.nodeType === 1 && prev.classList.contains('wys-tc-del') && prev.dataset.tcPair === pid);
+        return { delEl: paired ? prev : null, addEl: el };
+      }
+      return { delEl: null, addEl: null };
+    };
+
+    const setActiveHunk = (delEl, addEl) => {
+      if (activeTcDel) activeTcDel.classList.remove('is-tc-active');
+      if (activeTcAdd) activeTcAdd.classList.remove('is-tc-active');
+      activeTcDel = (delEl && delEl.isConnected) ? delEl : null;
+      activeTcAdd = (addEl && addEl.isConnected) ? addEl : null;
+      tcBar.textContent = '';
+      if (!activeTcDel && !activeTcAdd) {
+        tcBar.classList.add('hidden');
+        return;
+      }
+      if (activeTcDel) activeTcDel.classList.add('is-tc-active');
+      if (activeTcAdd) activeTcAdd.classList.add('is-tc-active');
+
+      const info = document.createElement('span');
+      info.className = 'prop-tc-info';
+      const actsWrap = document.createElement('span');
+      actsWrap.className = 'prop-tc-acts';
+      const mkBtn = (text, cls, action) => {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = `prop-tc-btn ${cls}`;
+        b.textContent = text;
+        b.dataset.tcAct = action;
+        b.addEventListener('mousedown', (e) => e.preventDefault());
+        b.onclick = (e) => {
+          e.stopPropagation();
+          if (getBusy() || !wysCtrl) return;
+          const d = activeTcDel;
+          const a = activeTcAdd;
+          setActiveHunk(null, null);
+          wysCtrl.resolveTcHunk(action, d, a);
+        };
+        return b;
+      };
+      if (activeTcDel && activeTcAdd) {
+        info.textContent = `改处「${snipText(activeTcDel.textContent, 10)} → ${snipText(activeTcAdd.textContent, 10)}」`;
+        actsWrap.append(
+          mkBtn('↩ 用回原文', 'is-restore', 'restore'),
+          mkBtn('✓ 采纳此改', 'is-keep', 'accept-add'),
+          mkBtn('✕ 全删', 'is-drop', 'drop'),
+        );
+      } else if (activeTcDel) {
+        info.textContent = `已删原文「${snipText(activeTcDel.textContent, 16)}」`;
+        actsWrap.append(
+          mkBtn('↩ 恢复原文', 'is-restore', 'restore'),
+          mkBtn('× 确认删去', 'is-drop', 'drop'),
+        );
+      } else {
+        info.textContent = `AI 新增「${snipText(activeTcAdd.textContent, 16)}」`;
+        actsWrap.append(
+          mkBtn('✕ 去掉新增', 'is-drop', 'drop'),
+          mkBtn('✓ 保留为正文', 'is-keep', 'accept-add'),
+        );
+      }
+      tcBar.append(info, actsWrap);
+      tcBar.classList.remove('hidden');
+    };
 
     const syncTweakUi = ({ skipWysSync = false } = {}) => {
       if (!ta.classList.contains('hidden')) {
@@ -463,15 +532,16 @@
       wysModeActive = Boolean(on && wysCtrl);
       tweakBox.classList.toggle('is-wysiwyg-tweak', wysModeActive);
       if (wysCtrl) {
-        if (!wysModeActive) wysCtrl.closePop({ revert: true });
+        if (!wysModeActive) { wysCtrl.closePop({ revert: true }); setActiveHunk(null, null); }
         wysCtrl.el.classList.toggle('hidden', !wysModeActive);
       }
       if (fmtGroup) fmtGroup.classList.toggle('hidden', !wysModeActive);
+      if (refreshDiffBtn) refreshDiffBtn.classList.toggle('hidden', !wysModeActive);
       if (modeBtn) {
         modeBtn.textContent = wysModeActive ? '源码' : '可视化';
-        modeBtn.title = wysModeActive ? '切换到纯文本源码编辑' : '切换回所见即所得正文编辑';
+        modeBtn.title = wysModeActive ? '切换到纯文本源码编辑' : '切换回单框原地修订';
       }
-      hint.textContent = wysModeActive ? '点击公式可改 · Ctrl+Enter 采纳' : 'Ctrl+Enter 采纳 · Esc 取消';
+      hint.textContent = wysModeActive ? '直接改字 · 点红/绿处取舍' : 'Ctrl+Enter 采纳 · Esc 取消';
       ta.classList.toggle('hidden', wysModeActive);
       syncTweakUi({ skipWysSync: true });
       if (keepFocus) {
@@ -496,6 +566,11 @@
         isTex: Boolean(opts.isTex),
         allowInlineLatexInDocx: isDocx,
         commitOnSave: false,
+        trackChanges: {
+          baseRaw: prop.baseText || '',
+          computeOps: (oldBody, newBody) => computeDiffOps(oldBody, newBody, { atomicMath: true }),
+          renderDeletedHtml: renderDiffSeg ? (seg) => renderDiffSeg(seg) : null,
+        },
         docPath: opts.docPath || '',
         initialRole: tweakBlock.role,
         renderInlineMathHtml: typeof opts.renderInlineMathHtml === 'function'
@@ -515,6 +590,62 @@
     }
 
     if (wysCtrl) {
+      wysCtrl.surfaceEl.addEventListener('click', (e) => {
+        if (e.target && e.target.closest && e.target.closest('.wys-math-chip, .wys-docx-math-chip')) {
+          setActiveHunk(null, null);
+          return;
+        }
+        const delChip = e.target && e.target.closest ? e.target.closest('.wys-tc-del') : null;
+        if (delChip && wysCtrl.surfaceEl.contains(delChip)) {
+          e.preventDefault(); e.stopPropagation();
+          const h = findPairedHunk(delChip);
+          setActiveHunk(h.delEl, h.addEl);
+          return;
+        }
+        const addSp = e.target && e.target.closest ? e.target.closest('.wys-tc-add') : null;
+        if (addSp && wysCtrl.surfaceEl.contains(addSp)) {
+          const h = findPairedHunk(addSp);
+          setActiveHunk(h.delEl, h.addEl);
+          return;
+        }
+        setActiveHunk(null, null);
+      });
+      wysCtrl.surfaceEl.addEventListener('dblclick', (e) => {
+        const delChip = e.target && e.target.closest ? e.target.closest('.wys-tc-del') : null;
+        if (delChip && wysCtrl.surfaceEl.contains(delChip)) {
+          e.preventDefault(); e.stopPropagation();
+          if (getBusy()) return;
+          const h = findPairedHunk(delChip);
+          setActiveHunk(null, null);
+          wysCtrl.resolveTcHunk('restore', h.delEl, h.addEl);
+        }
+      });
+      wysCtrl.surfaceEl.addEventListener('keyup', () => {
+        if (!wysModeActive || wysCtrl.isPopOpen()) return;
+        const sel = window.getSelection ? window.getSelection() : null;
+        const anc = (sel && sel.rangeCount > 0) ? sel.anchorNode : null;
+        const el = anc && (anc.nodeType === 1 ? anc : anc.parentElement);
+        const addSp = el && el.closest ? el.closest('.wys-tc-add') : null;
+        if (addSp && wysCtrl.surfaceEl.contains(addSp)) {
+          const h = findPairedHunk(addSp);
+          setActiveHunk(h.delEl, h.addEl);
+        } else if (!activeTcDel || !activeTcDel.isConnected) {
+          setActiveHunk(null, null);
+        }
+      });
+
+      refreshDiffBtn = document.createElement('button');
+      refreshDiffBtn.type = 'button';
+      refreshDiffBtn.className = 'prop-tweak-mode-btn prop-tc-refresh-btn';
+      refreshDiffBtn.textContent = '↺ 刷新对比';
+      refreshDiffBtn.title = '按当前编辑后的正文，与原文重新标出红删/绿增';
+      refreshDiffBtn.addEventListener('mousedown', (e) => e.preventDefault());
+      refreshDiffBtn.onclick = () => {
+        if (getBusy() || !wysModeActive) return;
+        setActiveHunk(null, null);
+        wysCtrl.refreshTrackChanges();
+        wysCtrl.focus();
+      };
       fmtGroup = document.createElement('div');
       fmtGroup.className = 'be-fmt-group';
       const fmtDefs = [
@@ -536,7 +667,7 @@
       modeBtn.type = 'button';
       modeBtn.className = 'prop-tweak-mode-btn';
       modeBtn.onclick = () => { if (!getBusy()) setWysMode(!wysModeActive); };
-      tools.append(fmtGroup, modeBtn);
+      tools.append(refreshDiffBtn, fmtGroup, modeBtn);
     }
 
     ta.addEventListener('input', () => { if (!syncingFromWys) syncTweakUi(); });
@@ -574,7 +705,7 @@
 
     tweakBox.appendChild(head);
     if (wysCtrl) tweakBox.appendChild(wysCtrl.el);
-    tweakBox.append(warnEl, ta, pvWrap, row);
+    tweakBox.append(tcBar, warnEl, ta, pvWrap, row);
     setWysMode(Boolean(wysCtrl), { keepFocus: false });
 
     return {
@@ -586,10 +717,13 @@
         btnSaveTweak.disabled = b || !ta.value.trim();
         btnCancelTweak.disabled = b;
         if (modeBtn) modeBtn.disabled = b;
+        if (refreshDiffBtn) refreshDiffBtn.disabled = b;
         if (fmtGroup) fmtGroup.querySelectorAll('button').forEach((btn) => { btn.disabled = b; });
+        tcBar.querySelectorAll('button').forEach((btn) => { btn.disabled = b; });
         if (wysCtrl && wysCtrl.surfaceEl) wysCtrl.surfaceEl.contentEditable = b ? 'false' : 'true';
       },
       focus: (clickPoint) => {
+        setActiveHunk(null, null);
         if (wysCtrl && wysModeActive) {
           if (!wysCtrl.syncFromRaw(ta.value)) setWysMode(false, { keepFocus: true });
           else wysCtrl.focus(clickPoint);
@@ -599,22 +733,7 @@
         }
       },
       getValue: () => ta.value,
-      insertDeletedSegment: (rawSeg) => {
-        if (getBusy() || !rawSeg) return false;
-        if (wysCtrl && wysModeActive && typeof wysCtrl.insertRawAtCaret === 'function') {
-          return wysCtrl.insertRawAtCaret(rawSeg);
-        }
-        const val = ta.value;
-        const start = typeof ta.selectionStart === 'number' ? ta.selectionStart : val.length;
-        const end = typeof ta.selectionEnd === 'number' ? ta.selectionEnd : start;
-        ta.value = val.slice(0, start) + rawSeg + val.slice(end);
-        const nextPos = start + rawSeg.length;
-        ta.focus();
-        try { ta.setSelectionRange(nextPos, nextPos); } catch {}
-        syncTweakUi();
-        return true;
-      },
-      closePop: () => { if (wysCtrl) wysCtrl.closePop({ revert: true }); },
+      closePop: () => { setActiveHunk(null, null); if (wysCtrl) wysCtrl.closePop({ revert: true }); },
     };
   }
 
@@ -680,12 +799,12 @@
     let openTweakEditor = null;
     let closeTweakEditor = null;
     let cardBusy = false;
-    let liveDiffCollapsed = false;
     let liveDiffTimer = null;
     let activeViewMode = (renderDiffSeg || isDocxMathBlock) ? 'rendered_diff' : 'raw_diff';
     const viewBtns = [];
     const isTweaking = () => Boolean(tweakPanel && !tweakPanel.el.classList.contains('hidden'));
-    const scheduleLiveDiffSync = () => {
+    const scheduleLiveMathSync = () => {
+      if (!isDocxMathBlock) return;
       clearTimeout(liveDiffTimer);
       liveDiffTimer = setTimeout(() => {
         liveDiffTimer = null;
@@ -696,50 +815,12 @@
     const syncDiffSlot = () => {
       if (!diffSlot) return;
       const tweaking = isTweaking();
-      const targetText = tweaking ? tweakPanel.getValue() : (prop.proposedText || '');
-      diffSlot.classList.toggle('is-live-tweak-diff', tweaking);
+      const targetText = (tweaking && isDocxMathBlock) ? tweakPanel.getValue() : (prop.proposedText || '');
       diffSlot.classList.toggle('is-tweakable', prop.status === 'pending_review' && !tweaking);
       diffSlot.title = (prop.status === 'pending_review' && !tweaking)
-        ? '双击可直接在此修改 AI 提案（Ctrl+Enter 采纳，Esc 取消）'
+        ? '双击即可原地修订（红删/绿增直接改字或取舍，Ctrl+Enter 采纳）'
         : '';
       diffSlot.textContent = '';
-
-      const syncViewTabs = () => {
-        for (const b of viewBtns) {
-          const on = b.dataset.viewMode === activeViewMode;
-          b.classList.toggle('is-active', on);
-          b.setAttribute('aria-pressed', on ? 'true' : 'false');
-        }
-      };
-
-      if (tweaking) {
-        const bar = document.createElement('div');
-        bar.className = 'prop-live-diff-bar';
-        const left = document.createElement('span');
-        left.className = 'prop-live-diff-legend';
-        const restoreHint = (!isDocxMathBlock && activeViewMode !== 'preview' && (!isDocx || activeViewMode !== 'raw_diff'))
-          ? '<span class="prop-ld-tip">· 点击红字可插回光标处</span>'
-          : '';
-        left.innerHTML = `<span class="prop-ld-title">实时对比</span><span class="prop-ld-del">红删</span><span class="prop-ld-eq">黑留</span><span class="prop-ld-add">绿增</span>${restoreHint}`;
-        const toggleBtn = document.createElement('button');
-        toggleBtn.type = 'button';
-        toggleBtn.className = 'prop-live-diff-toggle';
-        toggleBtn.textContent = liveDiffCollapsed ? '展开对比' : '收起对比';
-        toggleBtn.onclick = (e) => {
-          e.stopPropagation();
-          if (cardBusy) return;
-          liveDiffCollapsed = !liveDiffCollapsed;
-          syncDiffSlot();
-          if (typeof opts.onViewChange === 'function') opts.onViewChange('tweak');
-        };
-        bar.append(left, toggleBtn);
-        diffSlot.appendChild(bar);
-        if (liveDiffCollapsed) { syncViewTabs(); return; }
-      }
-
-      const restoreCb = (tweaking && !isDocxMathBlock)
-        ? (seg) => { if (!cardBusy && tweakPanel) tweakPanel.insertDeletedSegment(seg); }
-        : null;
 
       if (activeViewMode === 'preview' && (renderPreviewFn || isDocxMathBlock)) {
         const pv = document.createElement('div');
@@ -797,17 +878,19 @@
           renderDiffSegment: null,
           atomicMath: false,
           rawMode: true,
-          onRestoreDeleted: (!isDocx) ? restoreCb : null,
         }));
       } else {
         diffSlot.appendChild(buildInlineDiffEl(prop.baseText || '', targetText, {
           renderDiffSegment: renderDiffSeg,
           atomicMath: true,
           rawMode: false,
-          onRestoreDeleted: restoreCb,
         }));
       }
-      syncViewTabs();
+      for (const b of viewBtns) {
+        const on = b.dataset.viewMode === activeViewMode;
+        b.classList.toggle('is-active', on);
+        b.setAttribute('aria-pressed', on ? 'true' : 'false');
+      }
     };
 
     if (prop.targetKind !== 'figure' && (renderDiffSeg || renderPreviewFn || isDocxMathBlock)) {
@@ -830,12 +913,12 @@
         tb.onclick = (e) => {
           e.stopPropagation();
           if (cardBusy) return;
-          const tweaking = isTweaking();
-          if (tweaking) liveDiffCollapsed = false;
-          if (!tweaking && activeViewMode === d.id) return;
+          const wasTweaking = isTweaking();
+          if (wasTweaking && !isDocxMathBlock && typeof closeTweakEditor === 'function') closeTweakEditor({ notify: false });
+          if (!wasTweaking && activeViewMode === d.id) return;
           activeViewMode = d.id;
           syncDiffSlot();
-          if (typeof opts.onViewChange === 'function') opts.onViewChange(tweaking ? 'tweak' : activeViewMode);
+          if (typeof opts.onViewChange === 'function') opts.onViewChange((wasTweaking && isDocxMathBlock) ? 'tweak' : activeViewMode);
         };
         viewBtns.push(tb);
         tabs.appendChild(tb);
@@ -997,6 +1080,7 @@
           if (!tweakPanel) return;
           tweakPanel.closePop();
           tweakPanel.el.classList.add('hidden');
+          if (diffSlot) diffSlot.classList.remove('hidden');
           acts.classList.remove('hidden');
           syncDiffSlot();
           if (notify && typeof opts.onViewChange === 'function') opts.onViewChange(activeViewMode);
@@ -1014,16 +1098,15 @@
               getBusy: () => cardBusy,
               setBusy: setCardBusy,
               onClose: () => closeTweakEditor({ notify: true }),
-              onDraftChange: () => { if (isTweaking()) scheduleLiveDiffSync(); },
+              onDraftChange: () => { if (isTweaking()) scheduleLiveMathSync(); },
             });
             if (diffSlot && diffSlot.parentNode) diffSlot.parentNode.insertBefore(tweakPanel.el, diffSlot.nextSibling);
             else card.appendChild(tweakPanel.el);
           }
-          if (activeViewMode === 'preview' && (renderDiffSeg || isDocxMathBlock)) activeViewMode = 'rendered_diff';
-          liveDiffCollapsed = false;
+          if (diffSlot && !isDocxMathBlock) diffSlot.classList.add('hidden');
           acts.classList.add('hidden');
           tweakPanel.el.classList.remove('hidden');
-          syncDiffSlot();
+          if (isDocxMathBlock) syncDiffSlot();
           tweakPanel.focus(clickPoint);
           if (typeof opts.onViewChange === 'function') opts.onViewChange('tweak');
         };
