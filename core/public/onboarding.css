@@ -252,6 +252,41 @@ body.vscode-high-contrast .onb-modal {
 }
 .onb-protect-row { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; padding-top: 2px; }
 
+/* Step 3 visual: 3-zone drag reorder/merge + academic image lightbox */
+.onb-drag-demo {
+  border-radius: 9px; border: 1px solid var(--onb-paper-border);
+  background: var(--onb-paper-bg); color: var(--onb-paper-ink);
+  padding: 9px 10px; display: flex; flex-direction: column; gap: 6px;
+}
+.onb-drag-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 5px 8px; border-radius: 7px; background: var(--onb-surface-subtle);
+  border: 1px solid var(--onb-border); font-size: 11px; color: var(--onb-text);
+}
+.onb-drag-row.is-merge {
+  border: 1.5px dashed var(--onb-ok-dot);
+  background: var(--onb-ok-bg); color: var(--onb-ok-ink);
+}
+.onb-drag-handle {
+  display: inline-flex; align-items: center; gap: 5px; font-weight: 700; min-width: 0;
+}
+.onb-drag-dots {
+  font-size: 12px; letter-spacing: -1px; color: var(--onb-muted); font-weight: 700;
+}
+.onb-drop-line {
+  height: 2.5px; border-radius: 99px; background: var(--onb-accent-ring);
+  position: relative; margin: 1px 6px;
+}
+.onb-drop-line::before {
+  content: ''; position: absolute; left: -3px; top: -2.5px;
+  width: 7px; height: 7px; border-radius: 50%; background: var(--onb-accent-ring);
+}
+.onb-lb-bar {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+  padding: 6px 10px; border-radius: 8px; background: var(--onb-surface-subtle);
+  border: 1px solid var(--onb-border); font-size: 11px; color: var(--onb-text-secondary);
+}
+
 /* Step 3 visual: Inline Diff card + minimalist tick rail */
 .onb-review-wrap { display: flex; align-items: stretch; gap: 8px; }
 .onb-diff-card {

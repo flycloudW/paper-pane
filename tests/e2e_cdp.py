@@ -207,14 +207,17 @@ def audit_sample_math(cdp: CDP):
     assert audit["katexFallback"] == 0 and audit["errFallback"] == 0 and audit["inlineErr"] == 0, audit
     assert "Cambria Math" in audit["fontFam"] and len(audit["tagCollisions"]) == 0, audit
 
-    # Verify first-run onboarding tutorial auto-opens, steps 0->3, persists, and reopens via ? 教程 button
+    # Verify first-run onboarding tutorial auto-opens, steps 0->4 (5 steps), persists, and reopens via ? 教程 button
     wait_for(cdp, "Boolean(document.getElementById('onboardingModal')) && !document.getElementById('onboardingModal').classList.contains('hidden')")
     time.sleep(0.25)
     cdp.shot(SHOT_DIR / "10_onboarding_tutorial.png")
-    for _ in range(3):
+    for step_i in range(4):
         cdp.eval("document.getElementById('btnOnbNext').click()")
-        time.sleep(0.08)
-    assert cdp.eval("document.getElementById('btnOnbNext').textContent.includes('开始使用')")
+        time.sleep(0.1)
+        if step_i == 1:
+            assert cdp.eval("document.getElementById('onbStepCount').textContent === '3 / 5'")
+            cdp.shot(SHOT_DIR / "10b_onboarding_drag_lightbox.png")
+    assert cdp.eval("document.getElementById('onbStepCount').textContent === '5 / 5' && document.getElementById('btnOnbNext').textContent.includes('开始使用')")
     cdp.eval("document.getElementById('btnOnbNext').click()")
     wait_for(cdp, "document.getElementById('onboardingModal').classList.contains('hidden') && localStorage.getItem('pp_onboarded_v1') === '1'")
     cdp.eval("document.getElementById('btnTutorial').click()")
