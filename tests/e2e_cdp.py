@@ -689,15 +689,20 @@ def verify_close_dark_drop_and_review(cdp: CDP, work_dir: Path, base_url: str):
     cdp.eval("document.querySelector('#fileFilterBar [data-ext=\"all\"]').click(); document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));")
     wait_for(cdp, "document.getElementById('fileModal').classList.contains('hidden')")
 
-    # 4. Dual-zone dashed drag-and-drop overlay renders both Edit & Format dashed zones
-    cdp.eval("""(() => {
-      const ev = new Event('dragenter', { bubbles: true, cancelable: true });
-      window.dispatchEvent(ev);
-    })()""")
-    wait_for(cdp, "!document.getElementById('dropOverlay').classList.contains('hidden') && Boolean(document.getElementById('dropZoneEdit')) && Boolean(document.getElementById('dropZoneFormat'))")
+    # 4. Dual-zone dashed drag-and-drop overlay renders both Edit & Format dashed zones + Esc / click / close-btn dismiss
+    cdp.eval("window.dispatchEvent(new Event('dragenter', { bubbles: true, cancelable: true }))")
+    wait_for(cdp, "!document.getElementById('dropOverlay').classList.contains('hidden') && Boolean(document.getElementById('dropZoneEdit')) && Boolean(document.getElementById('dropZoneFormat')) && Boolean(document.getElementById('btnCloseDropOverlay'))")
     time.sleep(0.2)
     cdp.shot(SHOT_DIR / "08_dual_drop_zones.png")
-    cdp.eval("window.dispatchEvent(new Event('blur'))")
+    cdp.eval("document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))")
+    wait_for(cdp, "document.getElementById('dropOverlay').classList.contains('hidden')")
+    cdp.eval("window.dispatchEvent(new Event('dragenter', { bubbles: true, cancelable: true }))")
+    wait_for(cdp, "!document.getElementById('dropOverlay').classList.contains('hidden')")
+    cdp.eval("document.getElementById('btnCloseDropOverlay').click()")
+    wait_for(cdp, "document.getElementById('dropOverlay').classList.contains('hidden')")
+    cdp.eval("window.dispatchEvent(new Event('dragenter', { bubbles: true, cancelable: true }))")
+    wait_for(cdp, "!document.getElementById('dropOverlay').classList.contains('hidden')")
+    cdp.eval("document.getElementById('dropOverlay').click()")
     wait_for(cdp, "document.getElementById('dropOverlay').classList.contains('hidden')")
 
     # 5. Open scratch_ch.md -> stage subagent proposal -> inspect in-place diff + review drawer -> accept!
@@ -2619,16 +2624,23 @@ def verify_proposal_dblclick_wysiwyg_tweak(cdp, work_dir: Path, base_url: str):
       const pCs = getComputedStyle(p);
       const sCs = getComputedStyle(surf);
       return {
-        diffHidden: card.querySelector('.prop-diff-slot').classList.contains('hidden'),
+        diffVisible: !card.querySelector('.prop-diff-slot').classList.contains('hidden'),
+        hasLiveBar: Boolean(card.querySelector('.prop-live-diff-bar')),
+        delRestorable: card.querySelectorAll('.prop-diff-slot .prop-diff-del-restorable').length,
         outerActsHidden: card.querySelector(':scope > .prop-acts').classList.contains('hidden'),
         fontMatch: pCs.fontFamily === sCs.fontFamily && Math.abs(parseFloat(pCs.fontSize) - parseFloat(sCs.fontSize)) <= 0.5,
         mathChips: surf.querySelectorAll('.wys-math-chip math').length,
         modeBtnTxt: card.querySelector('.prop-tweak-mode-btn')?.textContent?.trim() || '',
       };
     })()""")
-    assert md_st["diffHidden"] and md_st["outerActsHidden"] and md_st["fontMatch"] and md_st["mathChips"] == 2 and md_st["modeBtnTxt"] == "源码", md_st
+    assert md_st["diffVisible"] and md_st["hasLiveBar"] and md_st["delRestorable"] >= 1 and md_st["outerActsHidden"] and md_st["fontMatch"] and md_st["mathChips"] == 2 and md_st["modeBtnTxt"] == "源码", md_st
 
-    # Toggle to 源码 and back to 可视化, then tweak inline and accept via Ctrl+Enter
+    # Clicking a red deleted span restores it directly into the WYSIWYG tweak box & live-updates diff above
+    del_txt = cdp.eval("document.querySelector('.prop-review-card .prop-diff-del-restorable').textContent")
+    cdp.eval("document.querySelector('.prop-review-card .prop-diff-del-restorable').click()")
+    wait_for(cdp, f"document.querySelector('.prop-review-card .prop-tweak-ta').value.includes({json.dumps(del_txt)})")
+
+    # Toggle to 源码 and back to 可视化, then tweak inline -> live diff updates -> accept via Ctrl+Enter
     cdp.eval("document.querySelector('.prop-review-card .prop-tweak-mode-btn').click()")
     wait_for(cdp, "!document.querySelector('.prop-review-card .prop-tweak-ta').classList.contains('hidden')")
     cdp.eval("document.querySelector('.prop-review-card .prop-tweak-mode-btn').click()")
@@ -2637,8 +2649,9 @@ def verify_proposal_dblclick_wysiwyg_tweak(cdp, work_dir: Path, base_url: str):
       const surf = document.querySelector('.prop-review-card .prop-tweak-box .be-wysiwyg-surface');
       surf.appendChild(document.createTextNode('（双击直改）'));
       surf.dispatchEvent(new Event('input', { bubbles: true }));
-      surf.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true }));
     })()""")
+    wait_for(cdp, "document.querySelector('.prop-review-card .prop-diff-slot').textContent.includes('（双击直改）')")
+    cdp.eval("document.querySelector('.prop-review-card .prop-tweak-box .be-wysiwyg-surface').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true }))")
     wait_for(cdp, "document.querySelectorAll('.prop-review-card').length === 0 && document.getElementById('paperSheet').textContent.includes('（双击直改）')")
     saved_md = md_f.read_text(encoding="utf-8")
     assert "（双击直改）" in saved_md and "$h(t)$" in saved_md and "$x(t)$" in saved_md, saved_md

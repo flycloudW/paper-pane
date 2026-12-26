@@ -2959,6 +2959,28 @@
     document.addEventListener('dragend', () => { draggingInsideEditor = false; hideOverlay(); }, true);
     document.addEventListener('pointerdown', () => { draggingInsideEditor = false; }, true);
     window.addEventListener('blur', hideOverlay);
+    document.addEventListener('visibilitychange', () => { if (document.hidden) hideOverlay(); });
+
+    const btnCloseDrop = $('btnCloseDropOverlay');
+    if (btnCloseDrop) {
+      btnCloseDrop.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); hideOverlay(); });
+    }
+    if (overlay) {
+      overlay.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); hideOverlay(); });
+      overlay.addEventListener('pointerdown', (e) => {
+        if (e.button === 0) { e.preventDefault(); e.stopPropagation(); hideOverlay(); }
+      });
+      overlay.addEventListener('mousemove', (e) => {
+        if (e.buttons === 0 && !overlay.classList.contains('hidden')) hideOverlay();
+      });
+    }
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && overlay && !overlay.classList.contains('hidden')) {
+        e.preventDefault();
+        e.stopPropagation();
+        hideOverlay();
+      }
+    }, true);
 
     window.addEventListener('dragenter', (e) => {
       if (draggingInsideEditor) return;

@@ -209,6 +209,25 @@
       sp.className = op.kind === 'del' ? 'prop-diff-del' : (op.kind === 'add' ? 'prop-diff-add' : 'prop-diff-eq');
       if (renderSeg) sp.innerHTML = renderSeg(op.text);
       else sp.textContent = op.text;
+      if (op.kind === 'del' && opts && typeof opts.onRestoreDeleted === 'function') {
+        sp.classList.add('prop-diff-del-restorable');
+        sp.setAttribute('role', 'button');
+        sp.tabIndex = 0;
+        sp.title = '点击将这段被删原文插回下方微调框光标处';
+        sp.addEventListener('mousedown', (e) => e.preventDefault());
+        sp.addEventListener('click', (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          opts.onRestoreDeleted(op.text);
+        });
+        sp.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            e.stopPropagation();
+            opts.onRestoreDeleted(op.text);
+          }
+        });
+      }
       box.appendChild(sp);
     }
     return box;
@@ -357,7 +376,7 @@
     return true;
   }
 
-  function createProposalTweakPanel({ prop, opts, isDocx, isDocxMathBlock, docxInlineMaths, renderPreviewFn, renderDiffSeg, getBusy, setBusy, onClose }) {
+  function createProposalTweakPanel({ prop, opts, isDocx, isDocxMathBlock, docxInlineMaths, renderPreviewFn, renderDiffSeg, getBusy, setBusy, onClose, onDraftChange }) {
     const tweakBox = document.createElement('div');
     tweakBox.className = 'prop-tweak-box';
     const ta = document.createElement('textarea');
@@ -428,6 +447,7 @@
       if (!skipWysSync && wysCtrl && wysModeActive) {
         if (!wysCtrl.syncFromRaw(val)) setWysMode(false, { keepFocus: false });
       }
+      if (typeof onDraftChange === 'function') onDraftChange(val);
     };
 
     const setWysMode = (on, { clickPoint = null, keepFocus = true } = {}) => {
@@ -578,6 +598,22 @@
           ta.focus();
         }
       },
+      getValue: () => ta.value,
+      insertDeletedSegment: (rawSeg) => {
+        if (getBusy() || !rawSeg) return false;
+        if (wysCtrl && wysModeActive && typeof wysCtrl.insertRawAtCaret === 'function') {
+          return wysCtrl.insertRawAtCaret(rawSeg);
+        }
+        const val = ta.value;
+        const start = typeof ta.selectionStart === 'number' ? ta.selectionStart : val.length;
+        const end = typeof ta.selectionEnd === 'number' ? ta.selectionEnd : start;
+        ta.value = val.slice(0, start) + rawSeg + val.slice(end);
+        const nextPos = start + rawSeg.length;
+        ta.focus();
+        try { ta.setSelectionRange(nextPos, nextPos); } catch {}
+        syncTweakUi();
+        return true;
+      },
       closePop: () => { if (wysCtrl) wysCtrl.closePop({ revert: true }); },
     };
   }
@@ -644,19 +680,74 @@
     let openTweakEditor = null;
     let closeTweakEditor = null;
     let cardBusy = false;
+    let liveDiffCollapsed = false;
+    let liveDiffTimer = null;
     let activeViewMode = (renderDiffSeg || isDocxMathBlock) ? 'rendered_diff' : 'raw_diff';
     const viewBtns = [];
+    const isTweaking = () => Boolean(tweakPanel && !tweakPanel.el.classList.contains('hidden'));
+    const scheduleLiveDiffSync = () => {
+      clearTimeout(liveDiffTimer);
+      liveDiffTimer = setTimeout(() => {
+        liveDiffTimer = null;
+        if (card.isConnected && isTweaking()) syncDiffSlot();
+      }, 60);
+    };
 
     const syncDiffSlot = () => {
       if (!diffSlot) return;
+      const tweaking = isTweaking();
+      const targetText = tweaking ? tweakPanel.getValue() : (prop.proposedText || '');
+      diffSlot.classList.toggle('is-live-tweak-diff', tweaking);
+      diffSlot.classList.toggle('is-tweakable', prop.status === 'pending_review' && !tweaking);
+      diffSlot.title = (prop.status === 'pending_review' && !tweaking)
+        ? '双击可直接在此修改 AI 提案（Ctrl+Enter 采纳，Esc 取消）'
+        : '';
       diffSlot.textContent = '';
+
+      const syncViewTabs = () => {
+        for (const b of viewBtns) {
+          const on = b.dataset.viewMode === activeViewMode;
+          b.classList.toggle('is-active', on);
+          b.setAttribute('aria-pressed', on ? 'true' : 'false');
+        }
+      };
+
+      if (tweaking) {
+        const bar = document.createElement('div');
+        bar.className = 'prop-live-diff-bar';
+        const left = document.createElement('span');
+        left.className = 'prop-live-diff-legend';
+        const restoreHint = (!isDocxMathBlock && activeViewMode !== 'preview' && (!isDocx || activeViewMode !== 'raw_diff'))
+          ? '<span class="prop-ld-tip">· 点击红字可插回光标处</span>'
+          : '';
+        left.innerHTML = `<span class="prop-ld-title">实时对比</span><span class="prop-ld-del">红删</span><span class="prop-ld-eq">黑留</span><span class="prop-ld-add">绿增</span>${restoreHint}`;
+        const toggleBtn = document.createElement('button');
+        toggleBtn.type = 'button';
+        toggleBtn.className = 'prop-live-diff-toggle';
+        toggleBtn.textContent = liveDiffCollapsed ? '展开对比' : '收起对比';
+        toggleBtn.onclick = (e) => {
+          e.stopPropagation();
+          if (cardBusy) return;
+          liveDiffCollapsed = !liveDiffCollapsed;
+          syncDiffSlot();
+          if (typeof opts.onViewChange === 'function') opts.onViewChange('tweak');
+        };
+        bar.append(left, toggleBtn);
+        diffSlot.appendChild(bar);
+        if (liveDiffCollapsed) { syncViewTabs(); return; }
+      }
+
+      const restoreCb = (tweaking && !isDocxMathBlock)
+        ? (seg) => { if (!cardBusy && tweakPanel) tweakPanel.insertDeletedSegment(seg); }
+        : null;
+
       if (activeViewMode === 'preview' && (renderPreviewFn || isDocxMathBlock)) {
         const pv = document.createElement('div');
         pv.className = 'prop-preview-box';
         if (renderPreviewFn) {
-          pv.innerHTML = renderPreviewFn(prop.proposedText || '');
+          pv.innerHTML = renderPreviewFn(targetText);
         } else {
-          const nextTex = stripDisplayMathDelimitersLocal(prop.proposedText || '');
+          const nextTex = stripDisplayMathDelimitersLocal(targetText);
           pv.innerHTML = `<div class="paper-math-block">${renderDisplayMathLocal(nextTex, nextTex ? `$$\n${nextTex}\n$$` : '')}</div>`;
         }
         diffSlot.appendChild(pv);
@@ -681,10 +772,10 @@
         newBox.className = 'prop-math-diff-new';
         const newLbl = document.createElement('span');
         newLbl.className = 'prop-math-diff-label';
-        newLbl.textContent = '改后公式';
+        newLbl.textContent = tweaking ? '当前微调公式' : '改后公式';
         const newBody = document.createElement('div');
         newBody.className = 'prop-math-diff-body';
-        const nextTex = stripDisplayMathDelimitersLocal(prop.proposedText || '');
+        const nextTex = stripDisplayMathDelimitersLocal(targetText);
         newBody.innerHTML = renderDisplayMathLocal(nextTex, nextTex ? `$$\n${nextTex}\n$$` : '');
         newBox.appendChild(newLbl);
         newBox.appendChild(newBody);
@@ -694,7 +785,7 @@
         diffSlot.appendChild(stack);
       } else if (activeViewMode === 'raw_diff') {
         let oldRaw = prop.baseText || '';
-        let newRaw = prop.proposedText || '';
+        let newRaw = targetText;
         if (isDocxMathBlock) {
           oldRaw = stripDisplayMathDelimitersLocal(opts.docxBlockLatex || oldRaw);
           newRaw = stripDisplayMathDelimitersLocal(newRaw);
@@ -706,19 +797,17 @@
           renderDiffSegment: null,
           atomicMath: false,
           rawMode: true,
+          onRestoreDeleted: (!isDocx) ? restoreCb : null,
         }));
       } else {
-        diffSlot.appendChild(buildInlineDiffEl(prop.baseText || '', prop.proposedText || '', {
+        diffSlot.appendChild(buildInlineDiffEl(prop.baseText || '', targetText, {
           renderDiffSegment: renderDiffSeg,
           atomicMath: true,
           rawMode: false,
+          onRestoreDeleted: restoreCb,
         }));
       }
-      for (const b of viewBtns) {
-        const on = b.dataset.viewMode === activeViewMode;
-        b.classList.toggle('is-active', on);
-        b.setAttribute('aria-pressed', on ? 'true' : 'false');
-      }
+      syncViewTabs();
     };
 
     if (prop.targetKind !== 'figure' && (renderDiffSeg || renderPreviewFn || isDocxMathBlock)) {
@@ -741,12 +830,12 @@
         tb.onclick = (e) => {
           e.stopPropagation();
           if (cardBusy) return;
-          const wasTweaking = Boolean(tweakPanel && !tweakPanel.el.classList.contains('hidden'));
-          if (wasTweaking && typeof closeTweakEditor === 'function') closeTweakEditor({ notify: false });
-          if (!wasTweaking && activeViewMode === d.id) return;
+          const tweaking = isTweaking();
+          if (tweaking) liveDiffCollapsed = false;
+          if (!tweaking && activeViewMode === d.id) return;
           activeViewMode = d.id;
           syncDiffSlot();
-          if (typeof opts.onViewChange === 'function') opts.onViewChange(activeViewMode);
+          if (typeof opts.onViewChange === 'function') opts.onViewChange(tweaking ? 'tweak' : activeViewMode);
         };
         viewBtns.push(tb);
         tabs.appendChild(tb);
@@ -839,10 +928,9 @@
       diffSlot = document.createElement('div');
       diffSlot.className = 'prop-diff-slot';
       if (prop.status === 'pending_review') {
-        diffSlot.classList.add('is-tweakable');
-        diffSlot.title = '双击可直接在此修改 AI 提案（Ctrl+Enter 采纳，Esc 取消）';
         diffSlot.addEventListener('dblclick', (e) => {
-          if (typeof openTweakEditor !== 'function') return;
+          if (isTweaking() || typeof openTweakEditor !== 'function') return;
+          if (e.target && e.target.closest && e.target.closest('.prop-live-diff-bar, .prop-diff-del-restorable')) return;
           e.preventDefault();
           e.stopPropagation();
           openTweakEditor({ clickPoint: { x: e.clientX, y: e.clientY } });
@@ -904,17 +992,19 @@
 
       if (prop.targetKind !== 'figure') {
         closeTweakEditor = ({ notify = true } = {}) => {
+          clearTimeout(liveDiffTimer);
+          liveDiffTimer = null;
           if (!tweakPanel) return;
           tweakPanel.closePop();
           tweakPanel.el.classList.add('hidden');
-          if (diffSlot) diffSlot.classList.remove('hidden');
           acts.classList.remove('hidden');
+          syncDiffSlot();
           if (notify && typeof opts.onViewChange === 'function') opts.onViewChange(activeViewMode);
         };
         openTweakEditor = ({ clickPoint = null, toggle = false } = {}) => {
           if (cardBusy) return;
           if (rejectBox) rejectBox.classList.add('hidden');
-          if (tweakPanel && !tweakPanel.el.classList.contains('hidden')) {
+          if (isTweaking()) {
             if (toggle) closeTweakEditor({ notify: true });
             return;
           }
@@ -924,13 +1014,16 @@
               getBusy: () => cardBusy,
               setBusy: setCardBusy,
               onClose: () => closeTweakEditor({ notify: true }),
+              onDraftChange: () => { if (isTweaking()) scheduleLiveDiffSync(); },
             });
             if (diffSlot && diffSlot.parentNode) diffSlot.parentNode.insertBefore(tweakPanel.el, diffSlot.nextSibling);
             else card.appendChild(tweakPanel.el);
           }
-          if (diffSlot) diffSlot.classList.add('hidden');
+          if (activeViewMode === 'preview' && (renderDiffSeg || isDocxMathBlock)) activeViewMode = 'rendered_diff';
+          liveDiffCollapsed = false;
           acts.classList.add('hidden');
           tweakPanel.el.classList.remove('hidden');
+          syncDiffSlot();
           tweakPanel.focus(clickPoint);
           if (typeof opts.onViewChange === 'function') opts.onViewChange('tweak');
         };

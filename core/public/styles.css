@@ -671,6 +671,18 @@ body.vscode-high-contrast .ext-badge-docx { background: rgba(52, 211, 153, 0.14)
 .drop-zone-format .drop-ic { stroke: var(--wp-violet); }
 .drop-title { font-size: 14.5px; font-weight: 700; color: var(--wp-text); pointer-events: none; }
 .drop-sub { font-size: 11.5px; color: var(--wp-text-secondary); line-height: 1.55; pointer-events: none; }
+.drop-close-btn {
+  align-self: center; height: 32px; padding: 0 16px; border-radius: 99px;
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  background: rgba(24, 24, 27, 0.82); color: #f4f4f5;
+  font-family: inherit; font-size: 12px; font-weight: 600; cursor: pointer;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.28);
+  transition: background .14s, border-color .14s, transform .12s;
+}
+.drop-close-btn:hover {
+  background: rgba(39, 39, 42, 0.96); border-color: rgba(255, 255, 255, 0.55); transform: translateY(-1px);
+}
+.drop-close-btn:focus-visible { outline: 2px solid #818cf8; outline-offset: 2px; }
 
 
 /* === 仿 Word 纸面块编辑模式 === */
@@ -1823,6 +1835,41 @@ body.vscode-high-contrast {
 .prop-diff-slot.is-tweakable:hover .prop-preview-box {
   border-color: rgba(79, 70, 229, 0.44);
 }
+.prop-diff-slot.is-live-tweak-diff {
+  display: flex; flex-direction: column; gap: 4px;
+}
+.prop-diff-slot.is-live-tweak-diff .prop-diff-box,
+.prop-diff-slot.is-live-tweak-diff .prop-preview-box {
+  max-height: 150px; border-color: rgba(79, 70, 229, 0.24); background: #fcfdff;
+}
+.prop-live-diff-bar {
+  display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap;
+  padding: 3px 7px; border-radius: 6px;
+  background: rgba(79, 70, 229, 0.06); border: 1px solid rgba(79, 70, 229, 0.16);
+  font-size: 10.5px; line-height: 1.3;
+}
+.prop-live-diff-legend {
+  display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap; color: #475569;
+}
+.prop-ld-title { font-weight: 700; color: #3730a3; margin-right: 2px; }
+.prop-ld-del { padding: 0 4px; border-radius: 3px; background: #fee4e2; color: #b42318; text-decoration: line-through; font-weight: 600; }
+.prop-ld-eq { padding: 0 4px; border-radius: 3px; background: #f1f5f9; color: #18181b; font-weight: 600; }
+.prop-ld-add { padding: 0 4px; border-radius: 3px; background: #dcfce7; color: #166534; font-weight: 600; }
+.prop-ld-tip { color: #64748b; }
+.prop-live-diff-toggle {
+  height: 20px; padding: 0 7px; border-radius: 4px;
+  border: 1px solid rgba(79, 70, 229, 0.24); background: #ffffff; color: #4338ca;
+  font-family: inherit; font-size: 10.5px; font-weight: 600; line-height: 1; cursor: pointer;
+}
+.prop-live-diff-toggle:hover { background: #eef2ff; border-color: #4f46e5; }
+.prop-diff-del-restorable {
+  cursor: pointer; user-select: none; border-bottom: 1px dashed rgba(180, 35, 24, 0.45);
+  transition: background .12s, box-shadow .12s;
+}
+.prop-diff-del-restorable:hover {
+  background: #fecaca; box-shadow: 0 0 0 1.5px rgba(217, 45, 32, 0.35);
+}
+.prop-diff-del-restorable:focus-visible { outline: 2px solid #d92d20; outline-offset: 1px; }
 .prop-tweak-box {
   display: flex; flex-direction: column; gap: 6px; margin-top: 6px;
   padding: 8px 9px; border-radius: 7px; background: #ffffff;

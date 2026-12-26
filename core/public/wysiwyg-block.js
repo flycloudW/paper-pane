@@ -2107,6 +2107,41 @@
       sel.addRange(endR);
     };
 
+    const insertRawAtCaret = (rawText) => {
+      let s = String(rawText ?? '').replace(/\r\n/g, '\n');
+      if (!s) return false;
+      if (isEffectiveHeading()) s = s.replace(/\n+/g, ' ');
+      if (mathPop.isOpen()) mathPop.close({ revert: true, focusSurface: false });
+      const frag = document.createDocumentFragment();
+      if (meta.kind === 'docx') {
+        if (hasBalancedDocxTags(s) && !hasUnrecognizedHtmlInDocx(s, docxInlineLatex)) {
+          appendDocxNodes(frag, s, ctx);
+        } else {
+          appendDocxPasteTokens(frag, s.replace(/<\/?(?:b|i|sup|sub)>/gi, ''), ctx, { collapseNewlines: isEffectiveHeading() });
+        }
+      } else if (meta.kind === 'tex') {
+        appendTexNodes(frag, s, ctx);
+      } else {
+        appendMarkdownNodes(frag, s, ctx);
+      }
+      const last = frag.lastChild;
+      if (!last) return false;
+      const range = getSafeRangeInSurface(surface);
+      range.deleteContents();
+      range.insertNode(frag);
+      const sel = window.getSelection ? window.getSelection() : null;
+      if (sel) {
+        const r = document.createRange();
+        r.setStartAfter(last);
+        r.collapse(true);
+        sel.removeAllRanges();
+        sel.addRange(r);
+      }
+      surface.focus();
+      syncNow();
+      return true;
+    };
+
     wrap.appendChild(surface);
     wrap.appendChild(mathPop.el);
 
@@ -2118,6 +2153,7 @@
       syncFromRaw,
       updateRoleClass,
       focus,
+      insertRawAtCaret,
       isPopOpen: () => mathPop.isOpen(),
       isPopCommitting: () => mathPop.isCommitting(),
       flushPopBeforeCommit: () => mathPop.flushBeforeCommit(),
