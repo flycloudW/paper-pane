@@ -35,13 +35,31 @@
 
   const DOCX_SAFE_TAGS = new Set([
     'math', 'mrow', 'mi', 'mn', 'mo', 'mtext', 'mfrac', 'msup', 'msub', 'msubsup',
-    'msqrt', 'mroot', 'mover', 'munder', 'mtable', 'mtr', 'mtd', 'span', 'br',
+    'msqrt', 'mroot', 'mover', 'munder', 'munderover', 'mtable', 'mtr', 'mtd',
+    'mspace', 'mstyle', 'semantics', 'annotation', 'span', 'br',
     'sup', 'sub', 'strong', 'em', 'b', 'i',
   ]);
-  const DOCX_SAFE_ATTRS = new Set(['xmlns', 'display', 'class']);
+  const DOCX_SAFE_ATTRS = new Set(['xmlns', 'display', 'class', 'encoding', 'data-latex', 'data-math-src', 'mathvariant']);
   const DOCX_TAG_OPEN = { b: '<strong>', i: '<em>', sup: '<sup class="paper-cite">', sub: '<sub>' };
   const DOCX_TAG_CLOSE = { b: '</strong>', i: '</em>', sup: '</sup>', sub: '</sub>' };
   const DOCX_RICH_HINT_RE = /⟦(?:公式|粘贴公式)\d+⟧|<(?:b|i|sup|sub)>/i;
+  const DOCX_ANY_FORMULA_STICKY_RE = /⟦(?:粘贴)?公式\d+⟧/y;
+
+  function extractLatexFromMathNode(el) {
+    if (!el || typeof el.getAttribute !== 'function') return '';
+    const direct = (el.getAttribute('data-latex') || '').trim();
+    if (direct) return direct;
+    if (typeof el.querySelector === 'function') {
+      const sub = el.querySelector('[data-latex]');
+      if (sub) {
+        const v = (sub.getAttribute('data-latex') || '').trim();
+        if (v) return v;
+      }
+      const ann = el.querySelector('annotation[encoding="application/x-tex"], annotation[encoding="text/x-latex"], annotation');
+      if (ann && ann.textContent && ann.textContent.trim()) return ann.textContent.trim();
+    }
+    return '';
+  }
 
   function sanitizeDocxMathHtml(rawHtml, inlineMaths = null, bodyIndex = null) {
     const s = String(rawHtml || '');
@@ -58,10 +76,20 @@
           if (ch.nodeType !== 1) { ch.remove(); continue; }
           const tag = ch.tagName.toLowerCase();
           if (!DOCX_SAFE_TAGS.has(tag)) { ch.remove(); continue; }
+          if (tag === 'annotation') {
+            const enc = (ch.getAttribute('encoding') || '').trim().toLowerCase();
+            if (enc && enc !== 'application/x-tex' && enc !== 'text/x-latex') { ch.remove(); continue; }
+          }
           for (const attr of Array.from(ch.attributes)) {
             if (!DOCX_SAFE_ATTRS.has(attr.name.toLowerCase())) ch.removeAttribute(attr.name);
           }
-          if (hasIm && tag === 'span' && /\bpaper-math-inline\b/.test(ch.getAttribute('class') || '')) {
+          if (tag === 'annotation') {
+            const txt = ch.textContent || '';
+            ch.textContent = txt;
+            continue;
+          }
+          const isInlineMathSpan = tag === 'span' && /\bpaper-math-inline\b/.test(ch.getAttribute('class') || '');
+          if (hasIm && isInlineMathSpan) {
             const arrIdx = mathCursor++;
             const im = inlineMaths[arrIdx];
             if (im) {
@@ -74,6 +102,22 @@
             }
           }
           walk(ch);
+          if (!hasIm) {
+            const parentIsMathSpan = node.nodeType === 1 && node.tagName.toLowerCase() === 'span'
+              && /\bpaper-math-inline\b/.test(node.getAttribute('class') || '');
+            if (isInlineMathSpan || (tag === 'math' && !parentIsMathSpan)) {
+              if (!ch.getAttribute('data-math-src')) {
+                const tex = extractLatexFromMathNode(ch);
+                if (tex) ch.setAttribute('data-math-src', `$${tex}$`);
+              }
+              if (ch.getAttribute('data-math-src') && !ch.getAttribute('title')) {
+                ch.setAttribute('title', '选中 Ctrl+C 可无损复制原公式源码');
+              }
+              if (Number.isInteger(bodyIndex) && !ch.getAttribute('data-docx-body-idx')) {
+                ch.setAttribute('data-docx-body-idx', String(bodyIndex));
+              }
+            }
+          }
         }
       };
       walk(root);
@@ -83,7 +127,71 @@
     }
   }
 
-  function renderDocxRichInline(raw, inlineMaths = null, bodyIndex = null, extraMathmls = null, extraLatexs = null) {
+  function renderDocxTextSegment(rawSeg, allowInlineLatex = false) {
+    const s = String(rawSeg || '');
+    if (!allowInlineLatex || (!s.includes('$') && !s.includes('\\(') && !s.includes('\\['))) {
+      return escHtml(s).replace(/\n/g, '<br/>');
+    }
+    let out = '';
+    for (let i = 0; i < s.length; i++) {
+      if (s[i] === '⟦') {
+        DOCX_ANY_FORMULA_STICKY_RE.lastIndex = i;
+        const dm = DOCX_ANY_FORMULA_STICKY_RE.exec(s);
+        if (dm) { out += escHtml(dm[0]); i += dm[0].length - 1; continue; }
+      }
+      if (s[i] === '\\' && s[i + 1] === '$' && !hasOddPrecedingBackslashes(s, i)) {
+        out += '\\$';
+        i++;
+        continue;
+      }
+      if (s[i] === '$' && s[i + 1] === '$' && !hasOddPrecedingBackslashes(s, i)) {
+        const end = findClosingSingleLineDelim(s, i + 2, '$$');
+        if (end > i + 2) {
+          const tex = s.slice(i + 2, end).trim();
+          out += `<span class="paper-math-inline" data-math-src="${escHtml(s.slice(i, end + 2))}">${renderKatex(tex, false)}</span>`;
+          i = end + 1;
+          continue;
+        }
+        let j = i + 2;
+        while (j < s.length && s[j] === '$') j++;
+        out += escHtml(s.slice(i, j));
+        i = j - 1;
+        continue;
+      }
+      if (s[i] === '\\' && s[i + 1] === '[' && !hasOddPrecedingBackslashes(s, i)) {
+        const end = findClosingSingleLineDelim(s, i + 2, '\\]');
+        if (end > i + 2) {
+          const tex = s.slice(i + 2, end).trim();
+          out += `<span class="paper-math-inline" data-math-src="${escHtml(s.slice(i, end + 2))}">${renderKatex(tex, false)}</span>`;
+          i = end + 1;
+          continue;
+        }
+      }
+      if (s[i] === '\\' && s[i + 1] === '(' && !hasOddPrecedingBackslashes(s, i)) {
+        const end = findClosingSingleLineDelim(s, i + 2, '\\)');
+        if (end > i + 2) {
+          const tex = s.slice(i + 2, end).trim();
+          out += `<span class="paper-math-inline" data-math-src="${escHtml(s.slice(i, end + 2))}">${renderKatex(tex, false)}</span>`;
+          i = end + 1;
+          continue;
+        }
+      }
+      if (s[i] === '$' && s[i + 1] !== '$') {
+        const end = findClosingInlineDollar(s, i);
+        if (end > i + 1) {
+          const tex = s.slice(i + 1, end);
+          out += `<span class="paper-math-inline" data-math-src="${escHtml(s.slice(i, end + 1))}">${renderKatex(tex, false)}</span>`;
+          i = end;
+          continue;
+        }
+      }
+      out += s[i] === '\n' ? '<br/>' : escHtml(s[i]);
+    }
+    return out;
+  }
+
+  function renderDocxRichInline(raw, inlineMaths = null, bodyIndex = null, extraMathmls = null, extraLatexs = null, opts = null) {
+    const allowInlineLatex = Boolean(opts && opts.allowInlineLatex);
     const mathMap = new Map();
     if (Array.isArray(inlineMaths)) {
       inlineMaths.forEach((im, arrIdx) => {
@@ -92,7 +200,8 @@
         const ommlIdx = Number.isInteger(im.idx) ? (im.idx - 1) : arrIdx;
         const ph = im.placeholder || im.token || `⟦公式${idxKey}⟧`;
         const mathSrc = im.latex ? `$${im.latex}$` : ph;
-        mathMap.set(idxKey, { mml: sanitizeDocxMathHtml(im.mathml || ''), mathSrc, ommlIdx });
+        const mml = im.mathml ? sanitizeDocxMathHtml(im.mathml) : (im.latex ? renderKatex(im.latex, false) : '');
+        mathMap.set(idxKey, { mml, mathSrc, ommlIdx });
       });
     }
     const pastedMap = new Map();
@@ -150,7 +259,7 @@
     for (let i = 0; i < tokens.length; i++) {
       const tok = tokens[i];
       if (tok.kind === 'text') {
-        out += escHtml(tok.raw).replace(/\n/g, '<br/>');
+        out += renderDocxTextSegment(tok.raw, allowInlineLatex);
       } else if (tok.kind === 'math') {
         const entry = mathMap.get(tok.idx);
         if (pastedMap.has(tok.raw)) {
@@ -159,7 +268,7 @@
           const idxAttr = entry ? ` data-docx-omml-idx="${entry.ommlIdx}"` : '';
           out += `<span class="paper-math-inline" data-math-src="${escHtml(src)}"${idxAttr}${bodyAttr} title="已编辑的 Word 原生公式">${pastedMap.get(tok.raw)}</span>`;
         } else {
-          out += entry
+          out += (entry && entry.mml)
             ? `<span class="paper-math-inline" data-math-src="${escHtml(entry.mathSrc)}" data-docx-omml-idx="${entry.ommlIdx}"${bodyAttr} title="选中 Ctrl+C 可无损复制原公式源码">${entry.mml}</span>`
             : escHtml(tok.raw);
         }
@@ -231,7 +340,13 @@
     if (blk.type === 'protected') {
       return `<div class="docx-protected-chip"><span class="docx-lock-badge">🔒 Word 原生保护</span><span>${escHtml(blk.raw || '')}</span></div>`;
     }
-    if (blk.type === 'table') return renderTableHtml(blk.raw || '', caretPos, { isDocx: true });
+    if (blk.type === 'table') {
+      return renderTableHtml(blk.raw || '', caretPos, {
+        isDocx: true,
+        cellHtmlRows: Array.isArray(blk.cellHtmlRows) ? blk.cellHtmlRows : null,
+        bodyIndex: Number.isInteger(blk.bodyIndex) ? blk.bodyIndex : null,
+      });
+    }
     const im = blk.inlineMaths || null;
     const hasInlineMaths = Array.isArray(im) && im.length > 0;
     const hasExtraMaths = Boolean(extraMathmls && Object.keys(extraMathmls).length > 0);
@@ -726,7 +841,14 @@
 
   const DOCX_FORMULA_STICKY_RE = /⟦公式(\d+)⟧/y;
 
-  function renderRichSnippetHtml(text, { isDocx = false, inlineMaths = null, bodyIndex = null, allowDisplayMath = true, allowMarkdown = !isDocx } = {}) {
+  function renderRichSnippetHtml(text, {
+    isDocx = false,
+    inlineMaths = null,
+    bodyIndex = null,
+    allowDisplayMath = true,
+    allowMarkdown = !isDocx,
+    allowInlineLatex = true,
+  } = {}) {
     const src = String(text ?? '').replace(/\r\n/g, '\n');
     if (!src) return '';
     let sentPrefix = '\u0000RS';
@@ -745,25 +867,31 @@
         const ommlIdx = Number.isInteger(im.idx) ? (im.idx - 1) : arrIdx;
         const ph = im.placeholder || im.token || `⟦公式${idxKey}⟧`;
         const mathSrc = im.latex ? `$${im.latex}$` : ph;
-        mathMap.set(idxKey, { mml: sanitizeDocxMathHtml(im.mathml || ''), mathSrc, ommlIdx });
+        const mml = im.mathml ? sanitizeDocxMathHtml(im.mathml) : (im.latex ? renderKatex(im.latex, false) : '');
+        mathMap.set(idxKey, { mml, mathSrc, ommlIdx });
       });
     }
     const bodyAttr = Number.isInteger(bodyIndex) ? ` data-docx-body-idx="${bodyIndex}"` : '';
     let out = '';
     for (let i = 0; i < src.length; i++) {
-      if (src[i] === '⟦' && mathMap.size > 0) {
-        DOCX_FORMULA_STICKY_RE.lastIndex = i;
-        const dm = DOCX_FORMULA_STICKY_RE.exec(src);
-        if (dm) {
-          const entry = mathMap.get(dm[1]);
-          out += entry
-            ? stash(`<span class="paper-math-inline" data-math-src="${escHtml(entry.mathSrc)}" data-docx-omml-idx="${entry.ommlIdx}"${bodyAttr}>${entry.mml}</span>`)
-            : dm[0];
-          i += dm[0].length - 1;
-          continue;
+      if (src[i] === '⟦') {
+        if (mathMap.size > 0) {
+          DOCX_FORMULA_STICKY_RE.lastIndex = i;
+          const dm = DOCX_FORMULA_STICKY_RE.exec(src);
+          if (dm) {
+            const entry = mathMap.get(dm[1]);
+            out += (entry && entry.mml)
+              ? stash(`<span class="paper-math-inline" data-math-src="${escHtml(entry.mathSrc)}" data-docx-omml-idx="${entry.ommlIdx}"${bodyAttr}>${entry.mml}</span>`)
+              : dm[0];
+            i += dm[0].length - 1;
+            continue;
+          }
         }
+        DOCX_ANY_FORMULA_STICKY_RE.lastIndex = i;
+        const anyDm = DOCX_ANY_FORMULA_STICKY_RE.exec(src);
+        if (anyDm) { out += anyDm[0]; i += anyDm[0].length - 1; continue; }
       }
-      if (src[i] === '`') {
+      if ((!isDocx || allowMarkdown) && src[i] === '`') {
         const end = src.indexOf('`', i + 1);
         if (end > i + 1 && !src.slice(i + 1, end).includes('\n')) {
           out += stash(`<code class="paper-code-inline">${escHtml(src.slice(i + 1, end))}</code>`);
@@ -771,14 +899,44 @@
           continue;
         }
       }
-      if (src[i] === '\\' && src[i + 1] === '$') {
-        let bs = 0;
-        for (let k = i; k >= 0 && src[k] === '\\'; k--) bs++;
-        if (bs % 2 === 1) { out += stash('$'); i++; continue; }
+      if ((allowInlineLatex || allowDisplayMath) && src[i] === '\\' && src[i + 1] === '$' && !hasOddPrecedingBackslashes(src, i)) {
+        out += stash(isDocx ? '\\$' : '$');
+        i++;
+        continue;
       }
-      if (src[i] === '$' && src[i + 1] === '$') {
-        const end = src.indexOf('$$', i + 2);
-        if (end > i + 2) {
+      if ((allowDisplayMath || allowInlineLatex) && src[i] === '$' && src[i + 1] === '$' && !hasOddPrecedingBackslashes(src, i)) {
+        let end = -1;
+        if (isDocx) {
+          end = findClosingSingleLineDelim(src, i + 2, '$$');
+        } else {
+          let k = i + 2;
+          while (k < src.length - 1) {
+            const pos = src.indexOf('$$', k);
+            if (pos < 0) break;
+            if (!hasOddPrecedingBackslashes(src, pos)) { end = pos; break; }
+            k = pos + 2;
+          }
+        }
+        if (end > i + 2 && src.slice(i + 2, end).trim()) {
+          const tex = src.slice(i + 2, end).trim();
+          const rawWithDelims = src.slice(i, end + 2);
+          out += allowDisplayMath
+            ? stash(`<span class="prop-math-display">${renderKatex(tex, true, rawWithDelims)}</span>`)
+            : stash(`<span class="paper-math-inline" data-math-src="${escHtml(rawWithDelims)}">${renderKatex(tex, false)}</span>`);
+          i = end + 1;
+          continue;
+        }
+        if (isDocx) {
+          let j = i + 2;
+          while (j < src.length && src[j] === '$') j++;
+          out += src.slice(i, j);
+          i = j - 1;
+          continue;
+        }
+      }
+      if ((allowDisplayMath || allowInlineLatex) && src[i] === '\\' && src[i + 1] === '[' && !hasOddPrecedingBackslashes(src, i)) {
+        const end = isDocx ? findClosingSingleLineDelim(src, i + 2, '\\]') : src.indexOf('\\]', i + 2);
+        if (end > i + 2 && src.slice(i + 2, end).trim()) {
           const tex = src.slice(i + 2, end).trim();
           const rawWithDelims = src.slice(i, end + 2);
           out += allowDisplayMath
@@ -788,35 +946,17 @@
           continue;
         }
       }
-      if (src[i] === '\\' && src[i + 1] === '[') {
-        const end = src.indexOf('\\]', i + 2);
+      if (allowInlineLatex && src[i] === '\\' && src[i + 1] === '(' && !hasOddPrecedingBackslashes(src, i)) {
+        const end = findClosingSingleLineDelim(src, i + 2, '\\)');
         if (end > i + 2) {
           const tex = src.slice(i + 2, end).trim();
-          const rawWithDelims = src.slice(i, end + 2);
-          out += allowDisplayMath
-            ? stash(`<span class="prop-math-display">${renderKatex(tex, true, rawWithDelims)}</span>`)
-            : stash(`<span class="paper-math-inline" data-math-src="${escHtml(rawWithDelims)}">${renderKatex(tex, false)}</span>`);
-          i = end + 1;
-          continue;
-        }
-      }
-      if (src[i] === '\\' && src[i + 1] === '(') {
-        const end = src.indexOf('\\)', i + 2);
-        if (end > i + 2 && !src.slice(i + 2, end).includes('\n')) {
-          const tex = src.slice(i + 2, end);
           out += stash(`<span class="paper-math-inline" data-math-src="${escHtml(src.slice(i, end + 2))}">${renderKatex(tex, false)}</span>`);
           i = end + 1;
           continue;
         }
       }
-      if (src[i] === '$' && src[i + 1] !== '$') {
-        let j = i + 1;
-        let found = -1;
-        while (j < src.length && src[j] !== '\n') {
-          if (src[j] === '\\' && j + 1 < src.length && src[j + 1] !== '\n') { j += 2; continue; }
-          if (src[j] === '$') { found = j; break; }
-          j++;
-        }
+      if (allowInlineLatex && src[i] === '$' && src[i + 1] !== '$') {
+        const found = findClosingInlineDollar(src, i);
         if (found > i + 1) {
           const tex = src.slice(i + 1, found);
           out += stash(`<span class="paper-math-inline" data-math-src="${escHtml(src.slice(i, found + 1))}">${renderKatex(tex, false)}</span>`);
@@ -839,18 +979,132 @@
     return html.replace(restoreRe, (_, k) => tokens[Number(k)]);
   }
 
+  function hasOddPrecedingBackslashes(s, idx) {
+    let bs = 0;
+    for (let k = idx - 1; k >= 0 && s[k] === '\\'; k--) bs++;
+    return (bs % 2) === 1;
+  }
+
+  function hasUnescapedSeq(s, seq) {
+    let pos = 0;
+    while (pos <= s.length - seq.length) {
+      const hit = s.indexOf(seq, pos);
+      if (hit < 0) return false;
+      if (!hasOddPrecedingBackslashes(s, hit)) return true;
+      pos = hit + 1;
+    }
+    return false;
+  }
+
+  function stripDisplayMathDelimiters(text) {
+    const s = String(text ?? '').trim();
+    if (s.length >= 4) {
+      if (s.startsWith('$$') && s.endsWith('$$') && !hasOddPrecedingBackslashes(s, s.length - 2)) {
+        const inner = s.slice(2, -2);
+        if (!hasUnescapedSeq(inner, '$$')) return inner.trim();
+      }
+      if (s.startsWith('\\[') && s.endsWith('\\]') && !hasOddPrecedingBackslashes(s, s.length - 2)) {
+        const inner = s.slice(2, -2);
+        if (!hasUnescapedSeq(inner, '\\]')) return inner.trim();
+      }
+    }
+    return s;
+  }
+
+  function findClosingSingleLineDelim(s, contentStart, closeDelim) {
+    const len = closeDelim.length;
+    let j = contentStart;
+    while (j <= s.length - len && s[j] !== '\n' && s[j] !== '\r') {
+      if (s[j] === '⟦') {
+        DOCX_ANY_FORMULA_STICKY_RE.lastIndex = j;
+        if (DOCX_ANY_FORMULA_STICKY_RE.test(s)) return -1;
+      }
+      if (s.startsWith(closeDelim, j) && !hasOddPrecedingBackslashes(s, j)) {
+        return s.slice(contentStart, j).trim() ? j : -1;
+      }
+      j++;
+    }
+    return -1;
+  }
+
   function findClosingInlineDollar(s, openIdx) {
-    if (openIdx + 1 >= s.length || /\s/.test(s[openIdx + 1])) return -1;
+    if (openIdx < 0 || openIdx + 1 >= s.length) return -1;
+    if (s[openIdx] !== '$' || hasOddPrecedingBackslashes(s, openIdx)) return -1;
+    const next = s[openIdx + 1];
+    if (!next || next === '$' || /\s/.test(next)) return -1;
     let j = openIdx + 1;
-    while (j < s.length && s[j] !== '\n') {
-      if (s[j] === '\\' && j + 1 < s.length && s[j + 1] !== '\n') { j += 2; continue; }
+    while (j < s.length && s[j] !== '\n' && s[j] !== '\r') {
+      if (s[j] === '⟦') {
+        DOCX_ANY_FORMULA_STICKY_RE.lastIndex = j;
+        if (DOCX_ANY_FORMULA_STICKY_RE.test(s)) return -1;
+      }
+      if (s[j] === '\\' && j + 1 < s.length && s[j + 1] !== '\n' && s[j + 1] !== '\r') { j += 2; continue; }
       if (s[j] === '$') {
-        if (j > openIdx + 1 && !/\s/.test(s[j - 1]) && !/\d/.test(s[j + 1] || '')) return j;
+        if (j > openIdx + 1 && !/\s/.test(s[j - 1]) && !/[0-9]/.test(s[j + 1] || '')) return j;
         return -1;
       }
       j++;
     }
     return -1;
+  }
+
+  function expandDocxFormulaTokensToLatex(text, inlineMaths) {
+    const src = String(text ?? '');
+    if (!src || !Array.isArray(inlineMaths) || !inlineMaths.length) return src;
+    const latexMap = new Map();
+    inlineMaths.forEach((im, arrIdx) => {
+      if (!im) return;
+      const idxKey = String(im.idx || (arrIdx + 1));
+      const tex = typeof im.latex === 'string' ? im.latex.trim() : '';
+      if (tex) latexMap.set(idxKey, tex);
+    });
+    if (!latexMap.size) return src;
+    return src.replace(/⟦公式(\d+)⟧/g, (full, k) => {
+      const tex = latexMap.get(String(k));
+      return tex ? `$${tex}$` : full;
+    });
+  }
+
+  function extractInlineLatexExpressions(text, { isDisplayMathBlock = false } = {}) {
+    const src = String(text ?? '').replace(/\r\n/g, '\n');
+    if (!src.trim()) return [];
+    if (isDisplayMathBlock) {
+      const cleaned = stripDisplayMathDelimiters(src);
+      return cleaned ? [cleaned] : [];
+    }
+    const out = [];
+    const seen = new Set();
+    const pushExpr = (expr) => {
+      const t = String(expr || '').trim();
+      if (t && !seen.has(t)) { seen.add(t); out.push(t); }
+    };
+    for (let i = 0; i < src.length; i++) {
+      if (src[i] === '⟦') {
+        DOCX_ANY_FORMULA_STICKY_RE.lastIndex = i;
+        const dm = DOCX_ANY_FORMULA_STICKY_RE.exec(src);
+        if (dm) { i += dm[0].length - 1; continue; }
+      }
+      if (src[i] === '\\' && src[i + 1] === '$' && !hasOddPrecedingBackslashes(src, i)) { i++; continue; }
+      if (src[i] === '$' && src[i + 1] === '$' && !hasOddPrecedingBackslashes(src, i)) {
+        const end = findClosingSingleLineDelim(src, i + 2, '$$');
+        if (end > i + 2) { pushExpr(src.slice(i + 2, end)); i = end + 1; continue; }
+        while (i + 1 < src.length && src[i + 1] === '$') i++;
+        continue;
+      }
+      if (src[i] === '\\' && src[i + 1] === '[' && !hasOddPrecedingBackslashes(src, i)) {
+        const end = findClosingSingleLineDelim(src, i + 2, '\\]');
+        if (end > i + 2) { pushExpr(src.slice(i + 2, end)); i = end + 1; continue; }
+      }
+      if (src[i] === '\\' && src[i + 1] === '(' && !hasOddPrecedingBackslashes(src, i)) {
+        const end = findClosingSingleLineDelim(src, i + 2, '\\)');
+        if (end > i + 2) { pushExpr(src.slice(i + 2, end)); i = end + 1; continue; }
+      }
+      if (src[i] === '$' && src[i + 1] !== '$') {
+        const end = findClosingInlineDollar(src, i);
+        if (end > i + 1) { pushExpr(src.slice(i + 1, end)); i = end; continue; }
+      }
+    }
+    return out;
   }
 
   function unescapeCellPipesOutsideMath(cell, { isDocx = false } = {}) {
@@ -1034,7 +1288,48 @@
     ta.focus();
   }
 
-  function renderTableHtml(raw, caretPos = -1, { isDocx = false } = {}) {
+  function renderTableHtml(raw, caretPos = -1, { isDocx = false, cellHtmlRows = null, bodyIndex = null } = {}) {
+    if (isDocx && caretPos < 0 && Array.isArray(cellHtmlRows) && cellHtmlRows.length > 0) {
+      const lines = String(raw || '').split(/\r?\n/).filter((l) => l.trim());
+      const rawHasPipe = lines.length >= 2 && isTableSep(lines[1]);
+      const fbHeader = rawHasPipe ? splitTableRow(lines[0], { unescapePipes: true, isDocx: true }) : [];
+      const aligns = rawHasPipe
+        ? splitTableRow(lines[1], { isDocx: true }).map((c) => {
+            if (c.startsWith(':') && c.endsWith(':')) return 'center';
+            if (c.endsWith(':')) return 'right';
+            return 'left';
+          })
+        : [];
+      const fbBodyRows = rawHasPipe
+        ? lines.slice(2).map((ln) => splitTableRow(ln, { unescapePipes: true, isDocx: true }))
+        : [];
+      const headCells = Array.isArray(cellHtmlRows[0]) ? cellHtmlRows[0] : [];
+      const colCount = Math.max(
+        headCells.length,
+        fbHeader.length,
+        ...cellHtmlRows.map((r) => (Array.isArray(r) ? r.length : 0)),
+      );
+      if (colCount > 0) {
+        const renderDocxCell = (cellHtml, fallbackPlain) => {
+          if (typeof cellHtml === 'string' && (cellHtml !== '' || !fallbackPlain)) {
+            return sanitizeDocxMathHtml(cellHtml, null, bodyIndex);
+          }
+          return renderDocxPlain(fallbackPlain || '', -1, null, bodyIndex);
+        };
+        const ths = Array.from({ length: colCount }, (_, i) => (
+          `<th style="text-align:${aligns[i] || 'center'}">${renderDocxCell(headCells[i], fbHeader[i] || '')}</th>`
+        )).join('');
+        const bodyRows = cellHtmlRows.slice(1).map((rowCells, rIdx) => {
+          const rowArr = Array.isArray(rowCells) ? rowCells : [];
+          const fbRow = fbBodyRows[rIdx] || [];
+          const tds = Array.from({ length: colCount }, (_, i) => (
+            `<td style="text-align:${aligns[i] || 'left'}">${renderDocxCell(rowArr[i], fbRow[i] || '')}</td>`
+          )).join('');
+          return `<tr>${tds}</tr>`;
+        }).join('');
+        return `<div class="paper-table-wrap"><table class="paper-table"><thead><tr>${ths}</tr></thead><tbody>${bodyRows}</tbody></table></div>`;
+      }
+    }
     const rawLines = raw.split(/\r?\n/);
     let caretRow = -1;
     let caretCol = -1;
@@ -1261,6 +1556,8 @@
     detectEol, isTableSep, isListLine, cleanImgSrcAttr, isBlockBoundary, parseBlocks,
     spliceBlockText, insertAfterBlockText, deleteBlockText, smartJoinParagraphs, mergeBlocksText, mergeArbitraryParagraphsText, moveBlockText,
     escHtml, renderKatex, renderInline, renderRichSnippetHtml,
+    hasOddPrecedingBackslashes, stripDisplayMathDelimiters,
+    expandDocxFormulaTokensToLatex, extractInlineLatexExpressions,
     findClosingInlineDollar, unescapeCellPipesOutsideMath, splitTableRow, parsePipeTableModel, escapePipeCell, serializePipeTableModel,
     clampWrapBounds, applyInlineWrap, renderTableHtml, renderBlockHtml, mapFontFamily, applyPresetStyle,
     parseImageMeta, normRelKey, normalizeBlockRaw, computeBlockAnchor, makeBlockSnippet, computeFileBlockAnchors, formatRevisionPrompt,

@@ -1,5 +1,5 @@
 (function () {
-  const ATOMIC_DOCX_FORMULA_RE = /⟦(?:公式|粘贴公式)\d+⟧/y;
+  const ATOMIC_DOCX_FORMULA_RE = /⟦(?:粘贴)?公式\d+⟧/y;
   const ATOMIC_DOCX_PAIR_RE = /<(b|i|sup|sub)>([^<>\n]{1,32})<\/\1>/iy;
   const ATOMIC_DOCX_TAG_RE = /<\/?(?:b|i|sup|sub)>/iy;
 
@@ -7,6 +7,57 @@
     let bs = 0;
     for (let k = idx - 1; k >= 0 && s[k] === '\\'; k--) bs++;
     return (bs % 2) === 1;
+  }
+
+  function hasUnescapedSeqLocal(s, seq) {
+    let pos = 0;
+    while (pos <= s.length - seq.length) {
+      const hit = s.indexOf(seq, pos);
+      if (hit < 0) return false;
+      if (!hasOddPrecedingBackslashes(s, hit)) return true;
+      pos = hit + 1;
+    }
+    return false;
+  }
+
+  function findClosingSingleLineDelimLocal(s, contentStart, closeDelim) {
+    const len = closeDelim.length;
+    let j = contentStart;
+    while (j <= s.length - len && s[j] !== '\n' && s[j] !== '\r') {
+      if (s[j] === '⟦') {
+        ATOMIC_DOCX_FORMULA_RE.lastIndex = j;
+        if (ATOMIC_DOCX_FORMULA_RE.test(s)) return -1;
+      }
+      if (s.startsWith(closeDelim, j) && !hasOddPrecedingBackslashes(s, j)) {
+        return s.slice(contentStart, j).trim() ? j : -1;
+      }
+      j++;
+    }
+    return -1;
+  }
+
+  function findClosingInlineDollarLocal(s, openIdx) {
+    if (typeof window !== 'undefined' && window.PaperBlocks && typeof window.PaperBlocks.findClosingInlineDollar === 'function') {
+      return window.PaperBlocks.findClosingInlineDollar(s, openIdx);
+    }
+    if (openIdx < 0 || openIdx + 1 >= s.length) return -1;
+    if (s[openIdx] !== '$' || hasOddPrecedingBackslashes(s, openIdx)) return -1;
+    const next = s[openIdx + 1];
+    if (!next || next === '$' || /\s/.test(next)) return -1;
+    let j = openIdx + 1;
+    while (j < s.length && s[j] !== '\n' && s[j] !== '\r') {
+      if (s[j] === '⟦') {
+        ATOMIC_DOCX_FORMULA_RE.lastIndex = j;
+        if (ATOMIC_DOCX_FORMULA_RE.test(s)) return -1;
+      }
+      if (s[j] === '\\' && j + 1 < s.length && s[j + 1] !== '\n' && s[j + 1] !== '\r') { j += 2; continue; }
+      if (s[j] === '$') {
+        if (j > openIdx + 1 && !/\s/.test(s[j - 1]) && !/[0-9]/.test(s[j + 1] || '')) return j;
+        return -1;
+      }
+      j++;
+    }
+    return -1;
   }
 
   function scanAtomicChunks(s) {
@@ -43,28 +94,30 @@
         }
         flushBuf(); chunks.push({ atomic: true, text: '**' }); i++; continue;
       }
+      if (s[i] === '\\' && s[i + 1] === '$' && !hasOddPrecedingBackslashes(s, i)) {
+        buf += s.slice(i, i + 2);
+        i++;
+        continue;
+      }
       if (s[i] === '$' && s[i + 1] === '$' && !hasOddPrecedingBackslashes(s, i)) {
-        const end = s.indexOf('$$', i + 2);
+        const end = findClosingSingleLineDelimLocal(s, i + 2, '$$');
         if (end > i + 2) { flushBuf(); chunks.push({ atomic: true, text: s.slice(i, end + 2) }); i = end + 1; continue; }
+        let j = i + 2;
+        while (j < s.length && s[j] === '$') j++;
+        buf += s.slice(i, j);
+        i = j - 1;
+        continue;
       }
       if (s[i] === '\\' && s[i + 1] === '[' && !hasOddPrecedingBackslashes(s, i)) {
-        const end = s.indexOf('\\]', i + 2);
+        const end = findClosingSingleLineDelimLocal(s, i + 2, '\\]');
         if (end > i + 2) { flushBuf(); chunks.push({ atomic: true, text: s.slice(i, end + 2) }); i = end + 1; continue; }
       }
       if (s[i] === '\\' && s[i + 1] === '(' && !hasOddPrecedingBackslashes(s, i)) {
-        const end = s.indexOf('\\)', i + 2);
-        if (end > i + 2 && !s.slice(i + 2, end).includes('\n')) {
-          flushBuf(); chunks.push({ atomic: true, text: s.slice(i, end + 2) }); i = end + 1; continue;
-        }
+        const end = findClosingSingleLineDelimLocal(s, i + 2, '\\)');
+        if (end > i + 2) { flushBuf(); chunks.push({ atomic: true, text: s.slice(i, end + 2) }); i = end + 1; continue; }
       }
-      if (s[i] === '$' && s[i + 1] !== '$' && !hasOddPrecedingBackslashes(s, i)) {
-        let j = i + 1;
-        let found = -1;
-        while (j < s.length && s[j] !== '\n') {
-          if (s[j] === '\\' && j + 1 < s.length && s[j + 1] !== '\n') { j += 2; continue; }
-          if (s[j] === '$') { found = j; break; }
-          j++;
-        }
+      if (s[i] === '$' && s[i + 1] !== '$') {
+        const found = findClosingInlineDollarLocal(s, i);
         if (found > i + 1) { flushBuf(); chunks.push({ atomic: true, text: s.slice(i, found + 1) }); i = found; continue; }
       }
       buf += s[i];
@@ -73,8 +126,13 @@
     return chunks;
   }
 
-  function tokenizeDiff(text) {
+  function tokenizeForDiff(text, { atomicMath = false } = {}) {
     const s = String(text ?? '').replace(/\r\n/g, '\n');
+    if (!atomicMath) {
+      const fine = s.match(/⟦(?:公式|粘贴公式)\d+⟧|[\u4e00-\u9fff]|\\[A-Za-z]+|[A-Za-z0-9]+|\s+|[^\s]/g) || [];
+      if (fine.length <= 450) return fine;
+      return s.split(/(\n)/).filter(Boolean);
+    }
     const chunks = scanAtomicChunks(s);
     const tokens = [];
     for (const ch of chunks) {
@@ -94,12 +152,12 @@
     return coarse;
   }
 
-  function computeDiffOps(oldText, newText) {
-    const a = tokenizeDiff(oldText);
-    const b = tokenizeDiff(newText);
+  function computeDiffOps(oldText, newText, { atomicMath = false } = {}) {
+    const a = tokenizeForDiff(oldText, { atomicMath });
+    const b = tokenizeForDiff(newText, { atomicMath });
     const n = a.length;
     const m = b.length;
-    if (n * m > 80000) {
+    if (n * m > 160000) {
       return [
         ...(oldText ? [{ kind: 'del', text: String(oldText) }] : []),
         ...(newText ? [{ kind: 'add', text: String(newText) }] : []),
@@ -136,9 +194,12 @@
     const renderSeg = (!opts || !opts.rawMode) && opts && typeof opts.renderDiffSegment === 'function'
       ? opts.renderDiffSegment
       : null;
+    const atomicMath = (opts && typeof opts.atomicMath === 'boolean')
+      ? opts.atomicMath
+      : Boolean(renderSeg);
     const box = document.createElement('div');
     box.className = renderSeg ? 'prop-diff-box prop-diff-rendered' : 'prop-diff-box';
-    const ops = computeDiffOps(oldText, newText);
+    const ops = computeDiffOps(oldText, newText, { atomicMath });
     if (!ops.length) {
       box.textContent = '(无文本变更)';
       return box;
@@ -185,17 +246,127 @@
     el.appendChild(body);
   }
 
+  function stripDisplayMathDelimitersLocal(text) {
+    if (typeof window !== 'undefined' && window.PaperBlocks && typeof window.PaperBlocks.stripDisplayMathDelimiters === 'function') {
+      return window.PaperBlocks.stripDisplayMathDelimiters(text);
+    }
+    const s = String(text ?? '').trim();
+    if (s.length >= 4) {
+      if (s.startsWith('$$') && s.endsWith('$$') && !hasOddPrecedingBackslashes(s, s.length - 2)) {
+        const inner = s.slice(2, -2);
+        if (!hasUnescapedSeqLocal(inner, '$$')) return inner.trim();
+      }
+      if (s.startsWith('\\[') && s.endsWith('\\]') && !hasOddPrecedingBackslashes(s, s.length - 2)) {
+        const inner = s.slice(2, -2);
+        if (!hasUnescapedSeqLocal(inner, '\\]')) return inner.trim();
+      }
+    }
+    return s;
+  }
+
+  function hasInlineLatexDollar(text) {
+    const src = String(text ?? '');
+    if (!src.includes('$') && !src.includes('\\(') && !src.includes('\\[')) return false;
+    if (typeof window !== 'undefined' && window.PaperBlocks && typeof window.PaperBlocks.extractInlineLatexExpressions === 'function') {
+      return window.PaperBlocks.extractInlineLatexExpressions(src, { isDisplayMathBlock: false }).length > 0;
+    }
+    for (let i = 0; i < src.length; i++) {
+      if (src[i] === '⟦') {
+        ATOMIC_DOCX_FORMULA_RE.lastIndex = i;
+        const dm = ATOMIC_DOCX_FORMULA_RE.exec(src);
+        if (dm) { i += dm[0].length - 1; continue; }
+      }
+      if (src[i] === '\\' && src[i + 1] === '$' && !hasOddPrecedingBackslashes(src, i)) { i++; continue; }
+      if (src[i] === '$' && src[i + 1] === '$' && !hasOddPrecedingBackslashes(src, i)) {
+        if (findClosingSingleLineDelimLocal(src, i + 2, '$$') > i + 2) return true;
+        while (i + 1 < src.length && src[i + 1] === '$') i++;
+        continue;
+      }
+      if (src[i] === '\\' && src[i + 1] === '[' && !hasOddPrecedingBackslashes(src, i)) {
+        if (findClosingSingleLineDelimLocal(src, i + 2, '\\]') > i + 2) return true;
+      }
+      if (src[i] === '\\' && src[i + 1] === '(' && !hasOddPrecedingBackslashes(src, i)) {
+        if (findClosingSingleLineDelimLocal(src, i + 2, '\\)') > i + 2) return true;
+      }
+      if (src[i] === '$' && src[i + 1] !== '$') {
+        if (findClosingInlineDollarLocal(src, i) > i + 1) return true;
+      }
+    }
+    return false;
+  }
+
+  function expandDocxTokensToLatexLocal(text, inlineMaths) {
+    if (typeof window !== 'undefined' && window.PaperBlocks && typeof window.PaperBlocks.expandDocxFormulaTokensToLatex === 'function') {
+      return window.PaperBlocks.expandDocxFormulaTokensToLatex(text, inlineMaths);
+    }
+    const src = String(text ?? '');
+    if (!src || !Array.isArray(inlineMaths) || !inlineMaths.length) return src;
+    const map = new Map();
+    inlineMaths.forEach((im, arrIdx) => {
+      if (!im) return;
+      const key = String(im.idx || (arrIdx + 1));
+      const tex = typeof im.latex === 'string' ? im.latex.trim() : '';
+      if (tex) map.set(key, tex);
+    });
+    return map.size ? src.replace(/⟦公式(\d+)⟧/g, (m, k) => (map.has(k) ? `$${map.get(k)}$` : m)) : src;
+  }
+
+  function escHtmlLocal(s) {
+    return String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  }
+
+  function renderDisplayMathLocal(latex, rawSource = '') {
+    const clean = String(latex || '').trim();
+    if (!clean) return '';
+    if (typeof window !== 'undefined' && window.PaperBlocks && typeof window.PaperBlocks.renderKatex === 'function') {
+      return window.PaperBlocks.renderKatex(clean, true, rawSource);
+    }
+    if (typeof window !== 'undefined' && window.temml && typeof window.temml.renderToString === 'function') {
+      try {
+        return `<div class="paper-math-core">${window.temml.renderToString(clean, { displayMode: true, xml: false, throwOnError: false })}</div>`;
+      } catch {}
+    }
+    if (typeof window !== 'undefined' && window.katex && typeof window.katex.renderToString === 'function') {
+      try {
+        return `<div class="paper-math-core">${window.katex.renderToString(clean, { displayMode: true, throwOnError: false })}</div>`;
+      } catch {}
+    }
+    return `<div class="paper-math-core"><code class="math-fallback">${escHtmlLocal(clean)}</code></div>`;
+  }
+
+  function sanitizeDocxMathLocal(mml) {
+    if (!mml) return '';
+    if (typeof window !== 'undefined' && window.PaperBlocks && typeof window.PaperBlocks.sanitizeDocxMathHtml === 'function') {
+      return window.PaperBlocks.sanitizeDocxMathHtml(mml);
+    }
+    return escHtmlLocal(mml);
+  }
+
   function buildProposalCardEl(prop, opts = {}) {
-    const fallbackRich = (typeof window !== 'undefined' && window.PaperEditor && typeof window.PaperEditor.renderRichSnippetHtml === 'function')
-      ? window.PaperEditor.renderRichSnippetHtml
-      : null;
+    const isDocx = Boolean(opts.isDocx);
+    const isDocxMathBlock = Boolean(isDocx && opts.isDocxMathBlock);
+    const docxInlineMaths = Array.isArray(opts.docxInlineMaths) ? opts.docxInlineMaths : null;
+    const isFormulaAudit = Boolean(
+      prop.targetKind !== 'figure'
+      && isDocx
+      && (isDocxMathBlock || hasInlineLatexDollar(prop.proposedText || '')),
+    );
+    const fallbackRich = (typeof window !== 'undefined' && window.PaperBlocks && typeof window.PaperBlocks.renderRichSnippetHtml === 'function')
+      ? window.PaperBlocks.renderRichSnippetHtml
+      : ((typeof window !== 'undefined' && window.PaperEditor && typeof window.PaperEditor.renderRichSnippetHtml === 'function')
+        ? window.PaperEditor.renderRichSnippetHtml
+        : null);
     const renderDiffSeg = typeof opts.renderDiffSegment === 'function'
       ? opts.renderDiffSegment
-      : (fallbackRich ? (t) => fallbackRich(t, { allowDisplayMath: true }) : null);
+      : (fallbackRich ? (t) => fallbackRich(t, { isDocx, inlineMaths: docxInlineMaths, allowDisplayMath: true, allowInlineLatex: true, allowMarkdown: !isDocx }) : null);
     const renderNoteFn = typeof opts.renderNoteHtml === 'function'
       ? opts.renderNoteHtml
-      : (fallbackRich ? (t) => fallbackRich(t, { allowDisplayMath: false }) : null);
-    const renderPreviewFn = typeof opts.renderRenderedPreview === 'function' ? opts.renderRenderedPreview : null;
+      : (fallbackRich ? (t) => fallbackRich(t, { isDocx, inlineMaths: docxInlineMaths, allowDisplayMath: false, allowInlineLatex: true, allowMarkdown: true }) : null);
+    const renderPreviewFn = typeof opts.renderRenderedPreview === 'function'
+      ? opts.renderRenderedPreview
+      : (fallbackRich && isDocx && !isDocxMathBlock
+        ? (t) => fallbackRich(t, { isDocx: true, inlineMaths: docxInlineMaths, allowDisplayMath: true, allowInlineLatex: true, allowMarkdown: false })
+        : null);
 
     const card = document.createElement('div');
     card.className = 'prop-review-card';
@@ -211,6 +382,13 @@
     badge.className = 'prop-chip';
     badge.textContent = STATUS_LABEL[prop.status] || prop.status;
     title.appendChild(badge);
+    if (isFormulaAudit) {
+      const fBadge = document.createElement('span');
+      fBadge.className = 'prop-chip prop-chip-formula';
+      fBadge.textContent = 'ƒ 公式审计';
+      fBadge.title = 'Word 公式审阅提案（采纳后自动回写为原生 Word 公式）';
+      title.appendChild(fBadge);
+    }
     const who = document.createElement('span');
     const tagPrefix = prop.ticketId ? `${prop.ticketId} · ` : '';
     const worker = formatWorkerSourceLabel(prop.workerLabel);
@@ -222,21 +400,74 @@
     const headRight = document.createElement('div');
     headRight.className = 'prop-head-right';
     let diffSlot = null;
-    let activeViewMode = renderDiffSeg ? 'rendered_diff' : 'raw_diff';
+    let activeViewMode = (renderDiffSeg || isDocxMathBlock) ? 'rendered_diff' : 'raw_diff';
     const viewBtns = [];
 
     const syncDiffSlot = () => {
       if (!diffSlot) return;
       diffSlot.textContent = '';
-      if (activeViewMode === 'preview' && renderPreviewFn) {
+      if (activeViewMode === 'preview' && (renderPreviewFn || isDocxMathBlock)) {
         const pv = document.createElement('div');
         pv.className = 'prop-preview-box';
-        pv.innerHTML = renderPreviewFn(prop.proposedText || '');
+        if (renderPreviewFn) {
+          pv.innerHTML = renderPreviewFn(prop.proposedText || '');
+        } else {
+          const nextTex = stripDisplayMathDelimitersLocal(prop.proposedText || '');
+          pv.innerHTML = `<div class="paper-math-block">${renderDisplayMathLocal(nextTex, nextTex ? `$$\n${nextTex}\n$$` : '')}</div>`;
+        }
         diffSlot.appendChild(pv);
+      } else if (activeViewMode === 'rendered_diff' && isDocxMathBlock) {
+        const stack = document.createElement('div');
+        stack.className = 'prop-math-diff-stack';
+        const oldBox = document.createElement('div');
+        oldBox.className = 'prop-math-diff-old';
+        const oldLbl = document.createElement('span');
+        oldLbl.className = 'prop-math-diff-label';
+        oldLbl.textContent = '原公式';
+        const oldBody = document.createElement('div');
+        oldBody.className = 'prop-math-diff-body';
+        const origTex = stripDisplayMathDelimitersLocal(opts.docxBlockLatex || prop.baseText || '');
+        oldBody.innerHTML = opts.docxBlockMathml
+          ? sanitizeDocxMathLocal(opts.docxBlockMathml)
+          : renderDisplayMathLocal(origTex, origTex ? `$$\n${origTex}\n$$` : '');
+        oldBox.appendChild(oldLbl);
+        oldBox.appendChild(oldBody);
+
+        const newBox = document.createElement('div');
+        newBox.className = 'prop-math-diff-new';
+        const newLbl = document.createElement('span');
+        newLbl.className = 'prop-math-diff-label';
+        newLbl.textContent = '改后公式';
+        const newBody = document.createElement('div');
+        newBody.className = 'prop-math-diff-body';
+        const nextTex = stripDisplayMathDelimitersLocal(prop.proposedText || '');
+        newBody.innerHTML = renderDisplayMathLocal(nextTex, nextTex ? `$$\n${nextTex}\n$$` : '');
+        newBox.appendChild(newLbl);
+        newBox.appendChild(newBody);
+
+        stack.appendChild(oldBox);
+        stack.appendChild(newBox);
+        diffSlot.appendChild(stack);
+      } else if (activeViewMode === 'raw_diff') {
+        let oldRaw = prop.baseText || '';
+        let newRaw = prop.proposedText || '';
+        if (isDocxMathBlock) {
+          oldRaw = stripDisplayMathDelimitersLocal(opts.docxBlockLatex || oldRaw);
+          newRaw = stripDisplayMathDelimitersLocal(newRaw);
+        } else if (isDocx && docxInlineMaths && docxInlineMaths.length) {
+          oldRaw = expandDocxTokensToLatexLocal(oldRaw, docxInlineMaths);
+          newRaw = expandDocxTokensToLatexLocal(newRaw, docxInlineMaths);
+        }
+        diffSlot.appendChild(buildInlineDiffEl(oldRaw, newRaw, {
+          renderDiffSegment: null,
+          atomicMath: false,
+          rawMode: true,
+        }));
       } else {
         diffSlot.appendChild(buildInlineDiffEl(prop.baseText || '', prop.proposedText || '', {
-          renderDiffSegment: activeViewMode === 'rendered_diff' ? renderDiffSeg : null,
-          rawMode: activeViewMode === 'raw_diff',
+          renderDiffSegment: renderDiffSeg,
+          atomicMath: true,
+          rawMode: false,
         }));
       }
       for (const b of viewBtns) {
@@ -246,14 +477,14 @@
       }
     };
 
-    if (prop.targetKind !== 'figure' && (renderDiffSeg || renderPreviewFn)) {
+    if (prop.targetKind !== 'figure' && (renderDiffSeg || renderPreviewFn || isDocxMathBlock)) {
       const tabs = document.createElement('div');
       tabs.className = 'prop-view-tabs';
       tabs.setAttribute('role', 'group');
       tabs.setAttribute('aria-label', '切换提案显示模式');
       const defs = [];
-      if (renderDiffSeg) defs.push({ id: 'rendered_diff', label: '渲染对比', title: '在红绿差异中直接渲染公式与格式' });
-      if (renderPreviewFn) defs.push({ id: 'preview', label: '改后预览', title: '按正文排版预览修改后的完整效果' });
+      if (renderDiffSeg || isDocxMathBlock) defs.push({ id: 'rendered_diff', label: '渲染对比', title: '在红绿差异中直接渲染公式与格式' });
+      if (renderPreviewFn || isDocxMathBlock) defs.push({ id: 'preview', label: '改后预览', title: '按正文排版预览修改后的完整效果' });
       defs.push({ id: 'raw_diff', label: '源码', title: '查看原始纯文本与公式源码差异' });
       for (const d of defs) {
         const tb = document.createElement('button');

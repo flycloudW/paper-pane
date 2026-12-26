@@ -165,14 +165,16 @@ export const TOOLS = [
   },
   {
     name: 'patch_docx_block',
-    description: 'Surgically edit, insert after, or delete a single block in a local Word (.docx) file without breaking styles, headers, footers, TOC, bookmarks, or equations. Always saves a pre_ai binary snapshot first. CRITICAL: For user-requested local paragraph edits/polishing ("改一下 / 修改一下 / 优化这句"), NEVER call patch_docx_block directly — use submit_revision_proposal (with body_index + base_text + proposed_text + worker_label="主对话") instead; call patch_docx_block ONLY when the user explicitly authorizes a direct overwrite.',
+    description: 'Surgically edit, update a standalone equation, insert after, or delete a single block in a local Word (.docx) file without breaking styles, headers, footers, TOC, bookmarks, or equations. Always saves a pre_ai binary snapshot first. CRITICAL: For user-requested local paragraph/formula edits ("改一下 / 修改一下 / 优化这句"), NEVER call patch_docx_block directly — use submit_revision_proposal (with body_index + base_text + proposed_text + worker_label="主对话") instead; call patch_docx_block ONLY when the user explicitly authorizes a direct overwrite.',
     inputSchema: {
       type: 'object',
       properties: {
         file_path: { type: 'string', description: 'Path to the .docx file.' },
         body_index: { type: 'integer', description: 'Exact bodyIndex from read_docx_blocks.' },
-        op: { type: 'string', enum: ['update', 'insert_after', 'delete'], description: 'Operation (default: "update").' },
-        text: { type: 'string', description: 'New paragraph text or Markdown pipe-table text. For .docx paragraphs containing inline math placeholders (⟦公式k⟧), strictly preserve the original ⟦公式k⟧ numbers from read_docx_blocks — NEVER renumber from 1.' },
+        op: { type: 'string', enum: ['update', 'update_math', 'insert_after', 'delete'], description: 'Operation (default: "update", or "update_math" when latex is provided without text).' },
+        text: { type: 'string', description: 'New paragraph text or Markdown pipe-table text. For .docx paragraphs with inline equations: keep unchanged original formulas as ⟦公式k⟧ with their exact original index k (NEVER renumber from 1), and write edited or newly added inline formulas directly as $...$ (auto-compiled to native Word <m:oMath> when compile_latex_math is true).' },
+        latex: { type: 'string', description: 'Revised LaTeX (plain or wrapped in $$...$$ / \\[...\\]) when op="update_math" on a standalone .docx math block.' },
+        compile_latex_math: { type: 'boolean', description: 'Compile inline $...$ LaTeX spans into native Word <m:oMath> during op="update" while keeping untouched ⟦公式k⟧ lossless (default: true).' },
         role: { type: 'string', enum: ['paragraph', 'h1', 'h2', 'h3', 'caption', 'list'], description: 'Optional semantic role to enforce via the selected format spec.' },
         preset_id: { type: 'string', description: 'Optional format preset ID (defaults to active preset when enforce_spec or role is set).' },
         enforce_spec: { type: 'boolean', description: 'Apply the format preset strictly to the edited/inserted block.' },
@@ -207,18 +209,18 @@ export const TOOLS = [
   },
   {
     name: 'submit_revision_proposal',
-    description: 'MANDATORY non-destructive revision workflow for BOTH the Main Agent (主对话) and parallel subagents whenever the user asks for local edits ("改一下/优化这句/先改一下看看"), polishing, or adjusting specific paragraphs or figures while PaperPane is open — even when the user has NOT pre-tagged the paragraph. Main Agent MUST call submit_revision_proposal(worker_label="主对话") instead of overwriting the file or calling patch_docx_block directly. Stages a proposal into proposals.json WITHOUT overwriting the file (avoiding full-document refreshes that interrupt reading or editing) and immediately displays an in-place word-level red/green Diff + rationale card directly beneath the target paragraph for 1-click Accept / Dismiss / Reject. CRITICAL FOR .docx INLINE EQUATIONS: when submitting a proposal for a .docx paragraph containing inline math placeholders (⟦公式k⟧), you MUST preserve each placeholder\'s EXACT original index k from base_text (e.g. keep ⟦公式2⟧, ⟦公式5⟧ as-is even if deleting or reordering others) — NEVER renumber sequentially starting from 1, or equations will be mis-mapped! Only overwrite the source file directly when the user explicitly requests direct disk writes or full-document rewriting, and ALWAYS call clear_stale_proposals(file_path) after external recompilation/rewriting.',
+    description: 'MANDATORY non-destructive revision workflow for BOTH the Main Agent (主对话) and parallel subagents whenever the user asks for local edits ("改一下/优化这句/先改一下看看"), polishing, or adjusting specific paragraphs, formulas, or figures while PaperPane is open — even when the user has NOT pre-tagged the paragraph. Main Agent MUST call submit_revision_proposal(worker_label="主对话") instead of overwriting the file or calling patch_docx_block directly. Stages a proposal into proposals.json WITHOUT overwriting the file (avoiding full-document refreshes that interrupt reading or editing) and immediately displays an in-place word-level red/green Diff + rationale card directly beneath the target paragraph for 1-click Accept / Dismiss / Reject. CRITICAL FOR .docx EQUATIONS: for .docx paragraphs with inline equations, keep unchanged original formulas as ⟦公式k⟧ (preserving each exact original index k from base_text — NEVER renumber from 1), and write edited or newly added inline formulas directly as $...$; for standalone .docx math blocks (type="math", mathEditable=true), submit revised LaTeX or $$...$$ — PaperPane renders visual formula Diff cards in the sidebar and converts accepted $...$ / $$...$$ into native Word <m:oMath> in-place without recompiling .docx. Only overwrite the source file directly when the user explicitly requests direct disk writes or full-document rewriting, and ALWAYS call clear_stale_proposals(file_path) after external recompilation/rewriting.',
     inputSchema: {
       type: 'object',
       properties: {
         file_path: { type: 'string', description: 'Path to the target .md, .tex, or .docx document.' },
         target_kind: { type: 'string', enum: ['block', 'figure'], description: 'Whether this proposal modifies a text/math/table block or a figure image.' },
         anchor: { type: 'string', description: 'Optional stable block anchor ID (from list_revision_queue or list_block_tags). Omit for untagged .md/.tex paragraphs when base_text is provided (auto-computed), or for .docx when body_index is provided.' },
-        body_index: { type: 'integer', description: 'Optional .docx bodyIndex from read_docx_blocks (required for untagged .docx blocks or exact .docx paragraph targeting).' },
+        body_index: { type: 'integer', description: 'Optional .docx bodyIndex from read_docx_blocks (required for untagged .docx blocks or exact .docx paragraph/math targeting).' },
         occurrence: { type: 'integer', description: 'Optional 0-based occurrence index when multiple identical blocks exist and anchor is omitted (used with base_text to compute anchor).' },
         rel_src: { type: 'string', description: 'Image relative path in document (for target_kind="figure").' },
-        base_text: { type: 'string', description: 'Verbatim original block text before editing (used to auto-compute anchor when untagged, detect conflicts safely, and render the inline word-level Diff).' },
-        proposed_text: { type: 'string', description: 'Revised block text (for target_kind="block"). For .docx paragraphs containing inline equations, strictly preserve every original ⟦公式k⟧ index from base_text without renumbering from 1.' },
+        base_text: { type: 'string', description: 'Verbatim original block text before editing (for standalone .docx math blocks, pass the original latex, $$...$$, or raw; used to auto-compute anchor when untagged, detect conflicts safely, and render the inline visual Diff).' },
+        proposed_text: { type: 'string', description: 'Revised block text (for target_kind="block"). For .docx paragraphs with inline equations: keep unchanged original formulas as ⟦公式k⟧ with their exact original index k (never renumber from 1), and write edited or newly added inline formulas directly as $...$. For standalone .docx math blocks, submit revised LaTeX or $$...$$ — PaperPane renders visual formula Diff cards and compiles accepted $...$ / $$...$$ into native Word <m:oMath> in-place.' },
         proposed_image_path: { type: 'string', description: 'Path to newly generated candidate figure image on disk (for target_kind="figure", staged safely outside the original path until accepted).' },
         role: { type: 'string', enum: ['paragraph', 'h1', 'h2', 'h3', 'caption', 'list'], description: 'Optional .docx semantic role.' },
         rationale: { type: 'string', description: 'Clear, concise explanation of what changed and why; rendered directly above the Diff on the in-place review card.' },
@@ -277,7 +279,7 @@ export const TOOLS = [
   },
   {
     name: 'get_active_context',
-    description: 'Read the user\'s live PaperPane sidebar context: currently open paper file_path, any highlighted/selected text (selection) along with its exact paragraph block metadata (bodyIndex, anchor, blockType, startLine, endLine, raw source including ⟦公式k⟧ or LaTeX), any currently open editingBlock, current viewportBlock, and pending tag/proposal counts. Call this whenever the user refers to "this paragraph / what I just selected / the section open in the sidebar" without repeating the file path or pasting the text.',
+    description: 'Read the user\'s live PaperPane sidebar context: currently open paper file_path, any highlighted/selected text (selection) along with its exact paragraph/math block metadata (bodyIndex, anchor, blockType, startLine, endLine, raw source, plus optional latex and inlineMaths [{ idx, latex }] for .docx equations), any currently open editingBlock, current viewportBlock, and pending tag/proposal counts. Call this whenever the user refers to "this paragraph / what I just selected / the section open in the sidebar" without repeating the file path or pasting the text.',
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
     inputSchema: {
       type: 'object',
@@ -531,6 +533,25 @@ async function handleReadDocxBlocks(args = {}) {
   const limit = Math.max(1, Math.min(200, Number.isInteger(args.limit) ? args.limit : 60));
   const figTags = listFigureTags(paths.figureTagsPath, { filePath: abs }).items;
   const blkTags = listBlockTags(paths.blockTagsPath, { filePath: abs }).items;
+  const blocks = (parsed.blocks || []).slice(start, start + limit).map((blk) => {
+    if (!blk || typeof blk !== 'object') return blk;
+    const next = { ...blk };
+    delete next.mathml;
+    delete next.ommlXml;
+    delete next.htmlPreview;
+    delete next.cellHtmlRows;
+    if (Array.isArray(blk.inlineMaths) && blk.inlineMaths.length > 0) {
+      next.inlineMaths = blk.inlineMaths.map((m) => ({
+        idx: m && m.idx,
+        latex: (m && m.latex) || '',
+      }));
+    }
+    if (blk.type === 'math') {
+      next.latex = blk.latex || '';
+      next.mathEditable = Boolean(blk.mathEditable);
+    }
+    return next;
+  });
   return {
     ok: true,
     path: abs,
@@ -538,7 +559,7 @@ async function handleReadDocxBlocks(args = {}) {
     headerText: parsed.headerText || '',
     totalBlocks: (parsed.blocks || []).length,
     start,
-    blocks: (parsed.blocks || []).slice(start, start + limit),
+    blocks,
     figureTags: figTags,
     blockTags: blkTags,
   };
@@ -548,16 +569,22 @@ async function handlePatchDocxBlock(args = {}) {
   const paths = getDataPaths();
   const abs = assertSafeDocPath(args.file_path, paths.dataDir);
   if (!isDocxPath(abs) || !existsSync(abs)) throw new Error(`找不到目标 .docx 文件: ${abs}`);
-  const snap = await handleCreateSnapshot({ file_path: abs, source: 'pre_ai', note: args.note || `MCP ${args.op || 'update'} block#${args.body_index}` });
+  const rawOp = typeof args.op === 'string' && args.op.trim() ? args.op.trim() : '';
+  const hasLatexArg = typeof args.latex === 'string' && args.latex.trim().length > 0;
+  const op = rawOp || (hasLatexArg && args.text === undefined ? 'update_math' : 'update');
+  const compileLatexMath = op === 'update' ? args.compile_latex_math !== false : Boolean(args.compile_latex_math);
+  const mathLatex = op === 'update_math' ? String(args.latex ?? args.text ?? '') : '';
+  const snap = await handleCreateSnapshot({ file_path: abs, source: 'pre_ai', note: args.note || `MCP ${op} block#${args.body_index}` });
   const br = createBridge({ dataDir: paths.dataDir });
   const presetId = args.preset_id || br.loadState().lastPresetId || 'cn-thesis';
   const active = await findActiveInstance(paths.runtimePath);
   const payload = {
     path: abs,
     baseHash: args.expected_hash ? String(args.expected_hash).trim() : '',
-    op: args.op || 'update',
+    op,
     bodyIndex: Number(args.body_index),
-    text: args.text,
+    ...(op === 'update_math' ? { latex: mathLatex } : { text: args.text }),
+    ...(compileLatexMath ? { compileLatexMath: true } : {}),
     role: args.role || '',
     presetId,
     enforceSpec: Boolean(args.enforce_spec || args.role),
@@ -574,8 +601,14 @@ async function handlePatchDocxBlock(args = {}) {
   const presets = br.listPresets();
   const preset = presets.find((x) => x.id === presetId) || null;
   const patched = await br.runPython('docx_bridge.py', ['patch', abs], JSON.stringify({
-    expectedHash: payload.baseHash, op: payload.op, bodyIndex: payload.bodyIndex, text: payload.text, role: payload.role,
-    spec: preset, enforceSpec: payload.enforceSpec,
+    expectedHash: payload.baseHash,
+    op: payload.op,
+    bodyIndex: payload.bodyIndex,
+    ...(op === 'update_math' ? { latex: mathLatex } : { text: payload.text }),
+    ...(compileLatexMath ? { compileLatexMath: true } : {}),
+    role: payload.role,
+    spec: preset,
+    enforceSpec: payload.enforceSpec,
   }));
   if (patched && patched.conflict) throw new Error(patched.error || '磁盘 .docx 已被更新（409 冲突）');
   return { ok: true, syncedLive: false, fileHash: patched.fileHash, backupSnapshotId: snap.entry?.id || '', blockCount: (patched.blocks || []).length };
@@ -1076,7 +1109,7 @@ export const SERVER_INSTRUCTIONS = [
   'Whenever the user refers to their currently open paper, highlighted/selected text, or currently viewed/edited paragraph in PaperPane without pasting it, call get_active_context first and use the returned filePath and selectionBlock.raw / bodyIndex / anchor (or editingBlock / viewportBlock) directly when calling submit_revision_proposal.',
   'MANDATORY rule for BOTH the Main Agent (主对话) and subagents: whenever the user requests local paragraph/figure edits ("改一下/优化这句/先改一下看看") while PaperPane is open, ALWAYS use submit_revision_proposal(worker_label="主对话" from the main chat, with clear rationale and base_text + proposed_text) — NEVER directly overwrite the source file or call patch_docx_block directly.',
   'Pre-existing tags are NOT required: anchor is auto-computed from base_text for .md/.tex blocks, and body_index targets .docx blocks directly.',
-  'CRITICAL FOR .docx INLINE EQUATIONS: when submitting proposals for .docx paragraphs containing ⟦公式k⟧ placeholders, STRICTLY preserve every placeholder\'s original index k from base_text (never renumber sequentially from 1 when deleting or reordering equations, or equations will be mis-mapped).',
+  'CRITICAL FOR .docx EQUATIONS: for .docx paragraphs with inline equations, keep unchanged original formulas as ⟦公式k⟧ (preserving each exact original index k from base_text — never renumber from 1), and write edited or newly added inline formulas directly as $...$; for standalone .docx math blocks (type="math", mathEditable=true), submit revised LaTeX or $$...$$ — PaperPane renders visual formula Diff cards in the sidebar and converts accepted $...$ / $$...$$ into native Word <m:oMath> in-place without recompiling .docx.',
   'Only overwrite the source file directly when the user explicitly requests direct writes, large new drafts, or full-document rewrites — call create_snapshot(file_path, source="pre_ai") beforehand, and ALWAYS call clear_stale_proposals(file_path) afterwards to clear outdated pending proposals and orphan tags from the running sidebar.',
 ].join(' ');
 

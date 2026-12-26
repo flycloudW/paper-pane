@@ -2957,6 +2957,173 @@ async function testActiveContextAndMcpTool(root) {
   console.log('PASS [23] Live sidebar selection/block context sync (/api/context security + MCP get_active_context live & offline)');
 }
 
+async function testDocxTableMathAndFormulaAudit(root) {
+  const py = detectPython();
+  if (!py.ok) {
+    console.log('SKIP [24] Python/lxml unavailable for DOCX table math & formula audit test');
+    return;
+  }
+  const workDir = join(root, 'work_docx_audit24');
+  const dataDir = join(root, 'data_docx_audit24');
+  mkdirSync(workDir, { recursive: true });
+  mkdirSync(dataDir, { recursive: true });
+  const docxPath = join(workDir, 'formula_audit24.docx');
+  const mkPy = [
+    'import sys, zipfile',
+    'W="http://schemas.openxmlformats.org/wordprocessingml/2006/main"; M="http://schemas.openxmlformats.org/officeDocument/2006/math"',
+    'om_lam = "<m:oMath><m:sSub><m:e><m:r><m:t>λ</m:t></m:r></m:e><m:sub><m:r><m:t>m</m:t></m:r></m:sub></m:sSub></m:oMath>"',
+    'om_x0 = "<m:oMath><m:sSub><m:e><m:r><m:t>x</m:t></m:r></m:e><m:sub><m:r><m:t>0</m:t></m:r></m:sub></m:sSub><m:r><m:t>=1</m:t></m:r></m:oMath>"',
+    'om_cfull = "<m:oMath><m:sSub><m:e><m:r><m:t>C</m:t></m:r></m:e><m:sub><m:r><m:rPr><m:sty m:val=\\"p\\"/></m:rPr><m:t>full</m:t></m:r></m:sub></m:sSub><m:r><m:t>∈ </m:t></m:r><m:sSup><m:e><m:r><m:t>ℝ</m:t></m:r></m:e><m:sup><m:r><m:t>M</m:t></m:r></m:sup></m:sSup></m:oMath>"',
+    'doc = (f\'<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="{W}" xmlns:m="{M}"><w:body>\'',
+    ' f\'<w:tbl><w:tr><w:tc><w:p><w:r><w:rPr><w:b/></w:rPr><w:t>符号</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:rPr><w:b/></w:rPr><w:t>说明</w:t></w:r></w:p></w:tc></w:tr><w:tr><w:tc><w:p>{om_lam}</w:p></w:tc><w:tc><w:p><w:r><w:t>权重参数</w:t></w:r></w:p></w:tc></w:tr></w:tbl>\'',
+    ' \'<w:tbl><w:tr><w:tc><w:p><w:r><w:t>Metric</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>Value</w:t></w:r></w:p></w:tc></w:tr><w:tr><w:tc><w:p><w:r><w:t>RMSE</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>0.12</w:t></w:r></w:p></w:tc></w:tr></w:tbl>\'',
+    ' f\'<w:p><w:r><w:t>参考公式 </w:t></w:r>{om_x0}<w:r><w:t> 与 </w:t></w:r>{om_cfull}<w:r><w:t>，预算为 $100 and $200。</w:t></w:r></w:p>\'',
+    ' \'<w:p><m:oMathPara><m:oMath><m:r><m:t>E=mc</m:t></m:r><m:sSup><m:e><m:r><m:t>2</m:t></m:r></m:e><m:sup><m:r><m:t>k</m:t></m:r></m:sup></m:sSup></m:oMath></m:oMathPara></w:p>\'',
+    ' \'</w:body></w:document>\')',
+    'with zipfile.ZipFile(sys.argv[1], "w") as z:',
+    ' z.writestr("[Content_Types].xml", \'<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>\')',
+    ' z.writestr("_rels/.rels", \'<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>\')',
+    ' z.writestr("word/document.xml", doc)',
+  ].join('\n');
+  const mkRes = spawnSync(py.command, [...py.prefixArgs, '-c', mkPy, docxPath], { encoding: 'utf8', windowsHide: true });
+  assert.equal(mkRes.status, 0, mkRes.stderr);
+
+  const srv = await startServer({ port: 0, mode: 'standalone', dataDir, token: 'audit_tok_24', registerRuntime: true });
+  const hdr = { 'X-Sidecar-Token': srv.token, 'Content-Type': 'application/json' };
+  const callMcp = async (name, args = {}) => {
+    const out = await runMcpRaw(dataDir, [
+      JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }) + '\n',
+    ]);
+    assert.equal(out.code, 0, out.stderr);
+    const parsed = JSON.parse(out.stdout.trim());
+    assert.equal(parsed.result?.isError, false, JSON.stringify(parsed));
+    return JSON.parse(parsed.result.content[0].text);
+  };
+  try {
+    // 1. parse_docx: math table has cellHtmlRows with <math and data-math-src; plain table omits cellHtmlRows
+    const rOpen = await (await fetch(`${srv.url}/api/file?path=${encodeURIComponent(docxPath)}`, { headers: hdr })).json();
+    assert.equal(rOpen.ok, true, JSON.stringify(rOpen));
+    const [mathTbl, plainTbl, inlineP, dispMath] = rOpen.docx.blocks;
+    assert.equal(mathTbl.type === 'table' && Array.isArray(mathTbl.cellHtmlRows), true, JSON.stringify(mathTbl));
+    const flatHtml = mathTbl.cellHtmlRows.flat().join(' ');
+    assert.ok(flatHtml.includes('<math') && flatHtml.includes('data-math-src='), flatHtml);
+    assert.equal(plainTbl.type === 'table' && !Object.prototype.hasOwnProperty.call(plainTbl, 'cellHtmlRows'), true, JSON.stringify(plainTbl));
+
+    // 2. MCP read_docx_blocks: compact inlineMaths [{ idx, latex }] + mathEditable/latex without bulky XML/cellHtmlRows
+    const mcpRead = await callMcp('read_docx_blocks', { file_path: docxPath });
+    const [mTbl, , mInlineP, mDisp] = mcpRead.blocks;
+    assert.equal('cellHtmlRows' in mTbl, false, JSON.stringify(mTbl));
+    assert.equal(Array.isArray(mInlineP.inlineMaths) && mInlineP.inlineMaths.length === 2, true, JSON.stringify(mInlineP));
+    for (const im of mInlineP.inlineMaths) assert.deepEqual(Object.keys(im).sort(), ['idx', 'latex']);
+    assert.ok(mInlineP.inlineMaths[1].latex.includes('\\in') && mInlineP.inlineMaths[1].latex.includes('\\mathbb{R}'), JSON.stringify(mInlineP.inlineMaths));
+    assert.equal(mDisp.type === 'math' && mDisp.mathEditable === true && Boolean(mDisp.latex), true, JSON.stringify(mDisp));
+    assert.equal('ommlXml' in mDisp || 'mathml' in mDisp || 'htmlPreview' in mInlineP, false, JSON.stringify({ mDisp, mInlineP }));
+
+    // 3. /api/context & MCP get_active_context preserve sanitized inlineMaths & latex
+    const postCtx = await (await fetch(`${srv.url}/api/context`, {
+      method: 'POST', headers: hdr,
+      body: JSON.stringify({
+        filePath: docxPath, fileName: 'formula_audit24.docx', docKind: 'docx', mode: 'paper',
+        selection: '参考公式',
+        selectionBlock: { idx: 2, bodyIndex: inlineP.bodyIndex, anchor: 'blk_fa_p', blockType: 'paragraph', startLine: 2, endLine: 2, raw: inlineP.raw, inlineMaths: [{ idx: 1, latex: mInlineP.inlineMaths[0].latex, ommlXml: '<strip/>' }, { idx: 2, latex: mInlineP.inlineMaths[1].latex }] },
+        viewportBlock: { idx: 3, bodyIndex: dispMath.bodyIndex, anchor: 'blk_fa_m', blockType: 'math', startLine: 3, endLine: 3, raw: dispMath.raw, latex: dispMath.latex },
+      }),
+    })).json();
+    assert.equal(postCtx.ok, true, JSON.stringify(postCtx));
+    assert.deepEqual(postCtx.context.selectionBlock.inlineMaths, mInlineP.inlineMaths);
+    assert.equal(postCtx.context.viewportBlock.latex, dispMath.latex);
+    const mcpCtx = await callMcp('get_active_context', {});
+    assert.equal(mcpCtx.ok && mcpCtx.syncedLive && mcpCtx.hasLiveContext, true, JSON.stringify(mcpCtx));
+    assert.deepEqual(mcpCtx.context.selectionBlock.inlineMaths, mInlineP.inlineMaths);
+    assert.equal(mcpCtx.context.viewportBlock.latex, dispMath.latex);
+    // 4. Submit inline-math audit proposal + standalone display math proposal -> clear-stale keeps BOTH live (0 cleared)
+    const pInline = await (await fetch(`${srv.url}/api/proposals/submit`, {
+      method: 'POST', headers: hdr,
+      body: JSON.stringify({
+        mdPath: docxPath, targetKind: 'block', bodyIndex: inlineP.bodyIndex,
+        baseText: inlineP.raw,
+        proposedText: inlineP.raw.replace('⟦公式2⟧', '$C_{\\mathrm{full}}$'),
+        rationale: '将公式2简化为 $C_{\\mathrm{full}}$，保持公式1与预算原文不变',
+        workerLabel: '主对话', ticketId: 'FA1',
+      }),
+    })).json();
+    const pDisp = await (await fetch(`${srv.url}/api/proposals/submit`, {
+      method: 'POST', headers: hdr,
+      body: JSON.stringify({
+        mdPath: docxPath, targetKind: 'block', bodyIndex: dispMath.bodyIndex,
+        baseText: `$$${dispMath.latex}$$`,
+        proposedText: '$$\\alpha + \\beta$$',
+        rationale: '更新独立公式为 $\\alpha + \\beta$',
+        workerLabel: '主对话', ticketId: 'FA2',
+      }),
+    })).json();
+    assert.equal(pInline.ok && pDisp.ok, true, JSON.stringify({ pInline, pDisp }));
+
+    const clrRes = await (await fetch(`${srv.url}/api/proposals/clear-stale`, {
+      method: 'POST', headers: hdr,
+      body: JSON.stringify({ path: docxPath, clearOrphanTags: true }),
+    })).json();
+    assert.equal(clrRes.ok && clrRes.clearedCount === 0 && clrRes.remainingPending === 2, true, JSON.stringify(clrRes));
+
+    // 5. Accept BOTH via accept-all with mathmlFallbacksById + verify native <m:oMath>, untouched ⟦公式1⟧, literal $100 and $200, and in-place display math
+    const mmlCFull = '<math xmlns="http://www.w3.org/1998/Math/MathML"><msub><mi>C</mi><mtext>full</mtext></msub></math>';
+    const mmlAlphaBeta = '<math xmlns="http://www.w3.org/1998/Math/MathML"><mrow><mi>α</mi><mo>+</mo><mi>β</mi></mrow></math>';
+    const accAll = await (await fetch(`${srv.url}/api/proposals/accept-all`, {
+      method: 'POST', headers: hdr,
+      body: JSON.stringify({
+        path: docxPath,
+        mathmlFallbacksById: {
+          [pInline.proposal.id]: { 'C_{\\mathrm{full}}': mmlCFull },
+          [pDisp.proposal.id]: { '\\alpha + \\beta': mmlAlphaBeta },
+        },
+      }),
+    })).json();
+    assert.equal(accAll.ok && accAll.applied.length === 2 && accAll.conflicts.length === 0, true, JSON.stringify(accAll));
+    const afterBlocks = accAll.latestDoc.docx.blocks;
+    const afterInline = afterBlocks[2];
+    const afterDisp = afterBlocks[3];
+    assert.equal(afterInline.inlineMaths.length, 2, JSON.stringify(afterInline));
+    assert.ok(afterInline.inlineMaths[0].latex.includes('x') && afterInline.inlineMaths[0].latex.includes('0') && afterInline.inlineMaths[0].latex.includes('1'), JSON.stringify(afterInline.inlineMaths[0]));
+    assert.ok(afterInline.inlineMaths[1].latex.includes('C') && afterInline.inlineMaths[1].latex.includes('full') && !afterInline.inlineMaths[1].latex.includes('\\in'), JSON.stringify(afterInline.inlineMaths[1]));
+    assert.ok(afterInline.raw.includes('$100 and $200'), `Currency literal must stay untouched: ${afterInline.raw}`);
+    assert.ok(afterDisp.latex.includes('\\alpha') && afterDisp.latex.includes('\\beta'), JSON.stringify(afterDisp));
+
+    const xmlVerify = spawnSync(py.command, [...py.prefixArgs, '-c',
+      'import sys, zipfile; from lxml import etree; W="{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"; M="{http://schemas.openxmlformats.org/officeDocument/2006/math}"; root=etree.fromstring(zipfile.ZipFile(sys.argv[1]).read("word/document.xml")); ps=root.findall(f"{W}body/{W}p"); oms=ps[0].findall(f"{M}oMath"); assert len(oms)==2, len(oms); assert "full" in "".join(oms[1].itertext()) and "$100 and $200" in "".join(ps[0].itertext()); dp=ps[1].find(f"{M}oMathPara/{M}oMath"); assert dp is not None and "α" in "".join(dp.itertext()) and "β" in "".join(dp.itertext())',
+      docxPath,
+    ], { encoding: 'utf8', windowsHide: true });
+    assert.equal(xmlVerify.status, 0, xmlVerify.stderr || xmlVerify.stdout);
+
+    // 5b. Single /api/proposals/accept with mathmlFallbacks + pure offline MathML->OMML check (no Pandoc)
+    const pDisp2 = await (await fetch(`${srv.url}/api/proposals/submit`, {
+      method: 'POST', headers: hdr,
+      body: JSON.stringify({
+        mdPath: docxPath, targetKind: 'block', bodyIndex: afterDisp.bodyIndex,
+        baseText: `$$${afterDisp.latex}$$`, proposedText: '$$\\gamma + \\delta$$',
+        rationale: '单条 accept 回退测试', workerLabel: '主对话',
+      }),
+    })).json();
+    const accOne = await (await fetch(`${srv.url}/api/proposals/accept`, {
+      method: 'POST', headers: hdr,
+      body: JSON.stringify({
+        id: pDisp2.proposal.id,
+        mathmlFallbacks: { '\\gamma + \\delta': '<math xmlns="http://www.w3.org/1998/Math/MathML"><mrow><mi>γ</mi><mo>+</mo><mi>δ</mi></mrow></math>' },
+      }),
+    })).json();
+    assert.equal(accOne.ok && accOne.docx.blocks[3].latex.includes('\\gamma') && accOne.docx.blocks[3].latex.includes('\\delta'), true, JSON.stringify(accOne));
+    const offChk = spawnSync(py.command, [...py.prefixArgs, '-c',
+      'import sys; sys.path.insert(0, sys.argv[1]); from docx_math import compile_inline_latex_tokens, latex_to_omml\n' +
+      't, ex, n = compile_inline_latex_tokens("保留 ⟦公式1⟧ 与 $C_{\\\\mathrm{full}}$ 预算 $100 and $200", mathml_fallbacks={"C_{\\\\mathrm{full}}": sys.argv[2]}, latex_to_omml_fn=lambda l, display=False, mathml_fallback="": latex_to_omml(l, display=display, mathml_fallback=mathml_fallback, find_pandoc_exe=lambda: ""))\n' +
+      'assert n == 1 and "⟦公式1⟧" in t and "$100 and $200" in t and any("<m:oMath" in v and "full" in v for v in ex.values()), (t, ex, n)',
+      join(REPO, 'core', 'engine'), mmlCFull,
+    ], { encoding: 'utf8', windowsHide: true });
+    assert.equal(offChk.status, 0, offChk.stderr || offChk.stdout);
+  } finally {
+    await srv.close();
+  }
+  console.log('PASS [24] DOCX table cell OMML HTML + inline/display formula audit proposals & offline OMML accept');
+}
+
 async function main() {
   const root = mkdtempSync(join(tmpdir(), 'mdwp-composite-'));
   try {
@@ -2983,6 +3150,7 @@ async function main() {
     await testDocxBlockMoveLossless(root);
     await testZeroRestartHotReload(root);
     await testActiveContextAndMcpTool(root);
+    await testDocxTableMathAndFormulaAudit(root);
     console.log('ALL_COMPOSITE_SUITE_PASSED!');
   } finally {
     rmSync(root, { recursive: true, force: true });

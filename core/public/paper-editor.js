@@ -6,7 +6,7 @@
     isTexPath, parseDocBlocks, parseDocImageMeta, renderDocBlockHtml,
     parseBlocks, spliceBlockText, insertAfterBlockText, deleteBlockText,
     mergeArbitraryParagraphsText, moveBlockText,
-    escHtml, renderRichSnippetHtml, applyPresetStyle,
+    escHtml, renderKatex, renderRichSnippetHtml, stripDisplayMathDelimiters, applyPresetStyle,
     normRelKey, normalizeBlockRaw, computeBlockAnchor, makeBlockSnippet,
     computeFileBlockAnchors, formatRevisionPrompt,
   } = window.PaperBlocks || {};
@@ -22,7 +22,7 @@
     '.fig-tag-bar', '.blk-tag-bar', '.fig-tag-banner', '.blk-tag-banner',
     '.fig-tag-ghost', '.fig-tag-editor', '.prop-review-card',
     '.blk-bm-btn', '.bm-ribbon', '.bm-note-editor',
-    '.blk-drag-handle',
+    '.blk-drag-handle', '.block-hover-tag',
     '.block-editor', '.block-editor-box', '.wys-math-pop', '.soft-unlock-bar',
     '[data-fig-ui="1"]', '[data-blk-ui="1"]', '[data-prop-ui="1"]', '[data-bm-ui="1"]', '[data-drag-ui="1"]',
   ].join(', ');
@@ -64,6 +64,7 @@
     let activeExtraLatexs = {};
     let softUnlockIdx = -1;
     let dragState = null;
+    let textSelState = null;
     let pageTops = [0];
     let totalPages = 1;
     let wideMathBlocks = [];
@@ -104,13 +105,20 @@
     function syncResolvedPagePadX() {
       const pageEl = sheetEl && sheetEl.closest ? sheetEl.closest('.paper-page') : null;
       if (!pageEl || typeof getComputedStyle !== 'function') return;
-      const padL = parseFloat(getComputedStyle(pageEl).paddingLeft);
+      const cs = getComputedStyle(pageEl);
+      const padL = parseFloat(cs.paddingLeft);
+      const padR = parseFloat(cs.paddingRight);
       if (Number.isFinite(padL) && padL > 0) {
         pageEl.style.setProperty('--page-pad-x-px', `${padL.toFixed(2)}px`);
+      }
+      if (Number.isFinite(padR)) {
+        pageEl.classList.toggle('is-narrow-right-margin', padR < 58);
+        pageEl.classList.toggle('is-compact-right-margin', padR < 96);
       }
     }
 
     syncPagedModeClass();
+    syncResolvedPagePadX();
 
     function clearImgCache() {
       for (const u of imgCache.values()) URL.revokeObjectURL(u);
@@ -298,7 +306,7 @@
     function buildBlockContextMeta(idx) {
       if (!Number.isInteger(idx) || idx < 0 || idx >= blocks.length || !blocks[idx]) return null;
       const blk = blocks[idx];
-      return {
+      const meta = {
         idx,
         bodyIndex: Number.isInteger(blk.bodyIndex) ? blk.bodyIndex : -1,
         anchor: blockAnchors[idx] || '',
@@ -307,6 +315,16 @@
         endLine: Number.isInteger(blk.endLine) ? blk.endLine + 1 : 0,
         raw: String(blk.raw || '').slice(0, 8000),
       };
+      if (blk.type === 'math') {
+        meta.latex = String(blk.latex || '').slice(0, 4000);
+      }
+      if (Array.isArray(blk.inlineMaths) && blk.inlineMaths.length > 0) {
+        meta.inlineMaths = blk.inlineMaths.map((m, i) => ({
+          idx: Number.isInteger(m && m.idx) ? m.idx : (i + 1),
+          latex: String((m && m.latex) || ''),
+        }));
+      }
+      return meta;
     }
 
     function getViewportBlockContext() {
@@ -1356,7 +1374,14 @@
         el.classList.toggle('blk-has-doing', Boolean(tag && tag.status === 'doing'));
         el.classList.toggle('blk-has-done', Boolean(tag && tag.status === 'done'));
         const hoverBtn = el.querySelector('.blk-tag-btn');
-        if (hoverBtn) hoverBtn.textContent = meta ? '🏷 编辑标签' : '🏷 标记待改';
+        if (hoverBtn) {
+          hoverBtn.textContent = '🏷';
+          hoverBtn.classList.toggle('is-tagged', Boolean(meta));
+          hoverBtn.setAttribute('aria-label', meta ? '编辑标签' : '标记待改');
+          hoverBtn.title = meta
+            ? `编辑待改标签（当前：${meta.label}，不改原文件）`
+            : '标记待改（不改原文件）';
+        }
 
         if (meta) {
           const hasNote = Boolean(String(tag.note || '').trim());
@@ -1464,6 +1489,26 @@
       while (propBlobUrls.length) URL.revokeObjectURL(propBlobUrls.pop());
     }
 
+    function normalizeMathLatexText(s) {
+      const stripped = typeof stripDisplayMathDelimiters === 'function'
+        ? stripDisplayMathDelimiters(s)
+        : String(s || '').trim().replace(/^\$\$|\$\$$/g, '').trim();
+      return normalizeBlockRaw(stripped);
+    }
+
+    function blockMatchesProposalBase(blk, baseText) {
+      if (!blk) return false;
+      if (!baseText) return true;
+      if (normalizeBlockRaw(blk.raw) === normalizeBlockRaw(baseText)) return true;
+      if (docKind === 'docx' && blk.type === 'math') {
+        const want = normalizeMathLatexText(baseText);
+        if (want && (normalizeMathLatexText(blk.latex) === want || normalizeMathLatexText(blk.raw) === want)) {
+          return true;
+        }
+      }
+      return false;
+    }
+
     function findBlockIdxForProposal(prop) {
       if (!prop) return -1;
       if (prop.targetKind === 'figure' && prop.relSrc) {
@@ -1476,18 +1521,50 @@
       }
       if (docKind === 'docx' && Number.isInteger(prop.bodyIndex) && prop.bodyIndex >= 0) {
         const bi = blocks.findIndex((b) => b && b.bodyIndex === prop.bodyIndex);
-        if (bi >= 0 && (!prop.baseText || normalizeBlockRaw(blocks[bi].raw) === normalizeBlockRaw(prop.baseText))) {
+        if (bi >= 0 && blockMatchesProposalBase(blocks[bi], prop.baseText)) {
           return bi;
         }
       }
       if (prop.anchor) {
         const ai = blockAnchors.indexOf(prop.anchor);
-        if (ai >= 0) return ai;
+        if (ai >= 0) {
+          if (docKind !== 'docx' || blockMatchesProposalBase(blocks[ai], prop.baseText)) return ai;
+        } else if (docKind === 'docx' && typeof computeBlockAnchor === 'function') {
+          const mathAnchorHits = [];
+          for (let i = 0; i < blocks.length; i++) {
+            const b = blocks[i];
+            if (!b || b.type !== 'math' || !b.mathEditable || !b.latex) continue;
+            const ml = typeof stripDisplayMathDelimiters === 'function'
+              ? stripDisplayMathDelimiters(b.latex)
+              : String(b.latex || '').trim();
+            if (!ml) continue;
+            if (
+              prop.anchor === computeBlockAnchor(ml, 0)
+              || prop.anchor === computeBlockAnchor(`$$${ml}$$`, 0)
+              || prop.anchor === computeBlockAnchor(`$$\n${ml}\n$$`, 0)
+              || prop.anchor === computeBlockAnchor(`\\[${ml}\\]`, 0)
+            ) {
+              mathAnchorHits.push(i);
+            }
+          }
+          if (mathAnchorHits.length === 1 && blockMatchesProposalBase(blocks[mathAnchorHits[0]], prop.baseText)) {
+            return mathAnchorHits[0];
+          }
+        }
       }
       if (prop.baseText) {
         const needle = normalizeBlockRaw(prop.baseText);
         const hits = blocks.map((b, i) => (b && normalizeBlockRaw(b.raw) === needle ? i : -1)).filter((i) => i >= 0);
         if (hits.length === 1) return hits[0];
+        if (docKind === 'docx') {
+          const wantLatex = normalizeMathLatexText(prop.baseText);
+          if (wantLatex) {
+            const mathHits = blocks
+              .map((b, i) => (b && b.type === 'math' && (normalizeMathLatexText(b.latex) === wantLatex || normalizeMathLatexText(b.raw) === wantLatex) ? i : -1))
+              .filter((i) => i >= 0);
+            if (mathHits.length === 1) return mathHits[0];
+          }
+        }
       }
       return -1;
     }
@@ -1598,21 +1675,38 @@
         const blk = blocks[idx];
         const isDocxCur = docKind === 'docx';
         const isTexCur = !isDocxCur && isTexPath(filePath);
+        const isDocxMathBlock = Boolean(isDocxCur && blk && blk.type === 'math');
         const renderRichOpts = {
           isDocx: isDocxCur,
           inlineMaths: blk && blk.inlineMaths,
           bodyIndex: blk && blk.bodyIndex,
+          allowInlineLatex: true,
         };
         const renderRenderedPreview = (proposedText) => {
           const text = String(proposedText ?? '');
           if (isDocxCur) {
-            if (blk && blk.type === 'math' && text !== String(blk.raw || '')) {
-              return `<div class="paper-p no-indent">${renderRichSnippetHtml(text, { ...renderRichOpts, allowDisplayMath: true, allowMarkdown: false })}</div>`;
+            if (isDocxMathBlock) {
+              const stripped = typeof stripDisplayMathDelimiters === 'function' ? stripDisplayMathDelimiters(text) : text.trim();
+              const rawSrc = stripped ? `$$\n${stripped}\n$$` : '';
+              const coreHtml = typeof renderKatex === 'function' ? renderKatex(stripped, true, rawSrc) : escHtml(stripped);
+              if (blk && blk.tag && !/\\tag\*?\{/.test(stripped)) {
+                return `<div class="paper-math-block"><div class="paper-math-row"><span class="paper-math-spacer" aria-hidden="true"></span>${coreHtml}<span class="paper-math-tag">${escHtml(blk.tag)}</span></div></div>`;
+              }
+              return `<div class="paper-math-block">${coreHtml}</div>`;
             }
-            const fakeBlk = blk
-              ? { ...blk, raw: text, htmlPreview: '', mathml: blk.type === 'math' ? blk.mathml : '', hasRich: Boolean(blk.hasRich || DOCX_RICH_HINT_RE.test(text)) }
-              : { type: 'paragraph', raw: text, hasRich: DOCX_RICH_HINT_RE.test(text) };
-            return renderDocBlockHtml(fakeBlk, false, -1, 0, true);
+            if (blk && blk.type === 'table') {
+              const fakeBlk = { ...blk, raw: text, cellHtmlRows: null, htmlPreview: '' };
+              return renderDocBlockHtml(fakeBlk, false, -1, 0, true);
+            }
+            const innerHtml = renderRichSnippetHtml(text, { ...renderRichOpts, allowDisplayMath: true, allowInlineLatex: true, allowMarkdown: false });
+            if (blk && blk.type === 'heading') {
+              const lvl = Math.max(1, Math.min(4, Number(blk.level) || 2));
+              return `<h${lvl} class="paper-h paper-h${lvl}">${innerHtml}</h${lvl}>`;
+            }
+            if (blk && blk.type === 'caption') return `<div class="paper-caption">${innerHtml}</div>`;
+            if (blk && blk.type === 'list') return `<ul class="paper-list"><li>${innerHtml}</li></ul>`;
+            const noIndent = /^(?:式中|其中|注[:：]|注意[:：])/.test(text.trim());
+            return `<p class="paper-p${noIndent ? ' no-indent' : ''}">${innerHtml}</p>`;
           }
           const parsed = isTexCur && window.TexParser && typeof window.TexParser.parseTexBlocks === 'function'
             ? window.TexParser.parseTexBlocks(text)
@@ -1636,8 +1730,13 @@
           loadImage,
           pendingIndex: pos,
           pendingTotal,
-          renderDiffSegment: (seg) => renderRichSnippetHtml(seg, { ...renderRichOpts, allowDisplayMath: true, allowMarkdown: !isDocxCur }),
-          renderNoteHtml: (txt) => renderRichSnippetHtml(txt, { ...renderRichOpts, allowDisplayMath: false, allowMarkdown: true }),
+          isDocx: isDocxCur,
+          docxInlineMaths: (blk && blk.inlineMaths) || null,
+          isDocxMathBlock,
+          docxBlockLatex: (blk && blk.latex) || '',
+          docxBlockMathml: (blk && blk.mathml) || '',
+          renderDiffSegment: (seg) => renderRichSnippetHtml(seg, { ...renderRichOpts, allowDisplayMath: true, allowInlineLatex: true, allowMarkdown: !isDocxCur }),
+          renderNoteHtml: (txt) => renderRichSnippetHtml(txt, { ...renderRichOpts, allowDisplayMath: false, allowInlineLatex: true, allowMarkdown: true }),
           renderRenderedPreview,
           onViewChange: (mode) => {
             if (mode === 'preview' && card) hydrateImages(card, false);
@@ -1750,7 +1849,7 @@
       if (typeof document === 'undefined' || !document.head || document.getElementById('paperpaneFormulaCopyStyle')) return;
       const st = document.createElement('style');
       st.id = 'paperpaneFormulaCopyStyle';
-      st.textContent = '.blk-copy-math-btn{border:none;border-radius:99px;padding:0 6px;height:16px;line-height:16px;font-size:10px;font-weight:600;background:rgba(0,0,0,0.22);color:#fff;cursor:pointer;transition:background .12s;}.blk-copy-math-btn:hover{background:rgba(0,0,0,0.34);}';
+      st.textContent = '.blk-copy-math-btn{min-width:20px;height:20px;padding:0 4px;margin:0;border-radius:4px;border:1px solid rgba(24,24,27,0.14);background:rgba(255,255,255,0.78);color:#3f3f46;font-size:11px;line-height:1;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;transition:background .12s;}.blk-copy-math-btn:hover{background:var(--wp-accent-soft,rgba(79,70,229,.09));border-color:var(--wp-accent-border,rgba(79,70,229,.28));color:var(--wp-accent,#4f46e5);}';
       document.head.insertBefore(st, document.head.firstChild);
     }
 
@@ -1770,7 +1869,7 @@
         '.bm-btn-save{border-color:var(--wp-accent,#4f46e5);background:var(--wp-accent,#4f46e5);color:#fff;}',
         '.bm-note-editor{display:flex;align-items:center;gap:6px;margin-top:6px;padding-top:6px;border-top:1px dashed var(--wp-accent-border,rgba(79,70,229,.25));}',
         '.bm-note-input{flex:1 1 auto;min-width:120px;padding:4px 8px;border-radius:5px;border:1px solid var(--wp-border-strong,#d0d5dd);background:var(--wp-surface,#fff);color:var(--wp-text,#18181b);font-size:12px;}',
-        '.blk-bm-btn{margin-left:4px;padding:1px 6px;border-radius:4px;border:1px solid var(--wp-border,#e4e7ec);background:var(--wp-surface,#fff);color:var(--wp-text-secondary,#52525b);font-size:11px;cursor:pointer;}',
+        '.blk-bm-btn{min-width:20px;height:20px;padding:0 4px;margin:0;border-radius:4px;border:1px solid var(--wp-border,#e4e7ec);background:var(--wp-surface,#fff);color:var(--wp-text-secondary,#52525b);font-size:11px;line-height:1;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;}',
         '.blk-bm-btn.is-active{border-color:var(--wp-accent-border,rgba(79,70,229,.35));color:var(--wp-accent,#4f46e5);font-weight:600;}',
       ].join('');
       document.head.insertBefore(st, document.head.firstChild);
@@ -1891,8 +1990,12 @@
         sheetEl.querySelectorAll('.paper-block .blk-bm-btn').forEach((btn) => {
           const host = btn.closest('.paper-block');
           const isHit = Boolean(host && bmIdx >= 0 && Number(host.dataset.idx) === bmIdx);
-          btn.textContent = isHit ? '📍 当前进度' : '📍 改到这里';
+          btn.textContent = '📍';
           btn.classList.toggle('is-active', isHit);
+          btn.setAttribute('aria-label', isHit ? '当前进度' : '改到这里');
+          btn.title = isHit
+            ? '当前进度标记（点此写备忘，不改原文件）'
+            : '标记上次改到这里，下次打开可一键跳回继续改（不改原文件）';
         });
         if (bmIdx < 0 || !currentBookmark) return;
         const el = sheetEl.querySelector(`.paper-block[data-idx="${bmIdx}"]`);
@@ -1953,6 +2056,7 @@
 
     function renderAll(changedSet = null, { preserveAnchor = true } = {}) {
       cleanupDrag();
+      cleanupTextSelection();
       const scrollTop = preserveAnchor ? container.scrollTop : 0;
       const vpAnchor = preserveAnchor ? (pendingAnchorLock || captureViewportAnchor()) : null;
       const isDocx = docKind === 'docx';
@@ -2013,13 +2117,13 @@
         } else {
           el.title = blk.lockReason || blk.protectedReason || '该 Word 原生对象受保护（只读）';
         }
+        const lockIndHtml = hardLocked
+          ? '<span class="blk-lock-ind is-hard" title="Word 原生受保护只读对象" aria-label="Word 原生受保护只读对象">🔒</span>'
+          : (softLocked ? '<span class="blk-lock-ind is-soft" title="含超链接或特殊内联，双击确认解锁编辑" aria-label="含超链接或特殊内联，双击确认解锁编辑">🔓</span>' : '');
         const tagBtnHtml = (blk.type !== 'image' && blk.type !== 'texmeta')
-          ? `<button type="button" class="blk-tag-btn" data-blk-ui="1" title="给此段落/块添加待修改标签（不改原文件）">🏷 标记待改</button>`
+          ? '<button type="button" class="blk-tag-btn" data-blk-ui="1" aria-label="标记待改" title="标记待改（不改原文件）">🏷</button>'
           : '';
-        const hoverLabel = hardLocked
-          ? `${TYPE_LABELS[blk.type] || '对象'} · 🔒 只读保护`
-          : (softLocked ? `${TYPE_LABELS[blk.type] || '段落'} · 🔓 双击解锁` : `${TYPE_LABELS[blk.type] || '段落'} · 双击编辑`);
-        el.innerHTML = `<span class="block-hover-tag"><span>${hoverLabel}</span>${tagBtnHtml}</span>${renderDocBlockHtml(blk, isTex, -1, eqNums[idx] || 0, isDocx)}`;
+        el.innerHTML = `<span class="block-hover-tag">${lockIndHtml}${tagBtnHtml}</span>${renderDocBlockHtml(blk, isTex, -1, eqNums[idx] || 0, isDocx)}`;
         if (isMovableBlock(blk)) {
           const handleBtn = document.createElement('button');
           handleBtn.type = 'button';
@@ -2049,8 +2153,9 @@
             const copyMathBtn = document.createElement('button');
             copyMathBtn.type = 'button';
             copyMathBtn.className = 'blk-copy-math-btn';
+            copyMathBtn.setAttribute('aria-label', '复制公式');
             copyMathBtn.title = '复制原公式源码（可直接粘贴到编辑区）';
-            copyMathBtn.textContent = '📋 复制公式';
+            copyMathBtn.textContent = '📋';
             copyMathBtn.addEventListener('mousedown', (e) => e.stopPropagation());
             copyMathBtn.addEventListener('dblclick', (e) => e.stopPropagation());
             copyMathBtn.addEventListener('click', (e) => {
@@ -2087,8 +2192,9 @@
           bmBtn.type = 'button';
           bmBtn.className = 'blk-bm-btn';
           bmBtn.setAttribute('data-bm-ui', '1');
+          bmBtn.setAttribute('aria-label', '改到这里');
           bmBtn.title = '标记上次改到这里，下次打开可一键跳回继续改（不改原文件）';
-          bmBtn.textContent = '📍 改到这里';
+          bmBtn.textContent = '📍';
           bmBtn.addEventListener('mousedown', (e) => e.stopPropagation());
           bmBtn.addEventListener('dblclick', (e) => e.stopPropagation());
           bmBtn.addEventListener('click', async (e) => {
@@ -2267,15 +2373,41 @@
       '[data-visual-only="1"]',
     ].join(', ');
 
+    function readLatexFromMathEl(mathEl) {
+      if (!mathEl || typeof mathEl.getAttribute !== 'function') return '';
+      const direct = (mathEl.getAttribute('data-latex') || '').trim();
+      if (direct) return direct;
+      if (typeof mathEl.querySelector === 'function') {
+        const dl = mathEl.querySelector('[data-latex]');
+        if (dl) {
+          const v = (dl.getAttribute('data-latex') || '').trim();
+          if (v) return v;
+        }
+        const ann = mathEl.querySelector('annotation[encoding="application/x-tex"], annotation[encoding="text/x-latex"], annotation');
+        if (ann && ann.textContent && ann.textContent.trim()) return ann.textContent.trim();
+      }
+      const srcAttr = (mathEl.getAttribute('data-math-src') || '').trim();
+      if (srcAttr.startsWith('$$') && srcAttr.endsWith('$$') && srcAttr.length > 4) return srcAttr.slice(2, -2).trim();
+      if (srcAttr.startsWith('$') && srcAttr.endsWith('$') && srcAttr.length > 2) return srcAttr.slice(1, -1).trim();
+      return '';
+    }
+
     function findAncestorMathNode(node, boundary) {
       let cur = node;
+      let mathFallback = null;
       while (cur && cur !== boundary) {
-        if (cur.nodeType === 1 && typeof cur.hasAttribute === 'function' && cur.hasAttribute('data-math-src')) {
-          return cur;
+        if (cur.nodeType === 1 && typeof cur.hasAttribute === 'function') {
+          if (cur.hasAttribute('data-math-src')) return cur;
+          const tag = String(cur.tagName || '').toLowerCase();
+          if (tag === 'span' && cur.classList && cur.classList.contains('paper-math-inline')) {
+            if (readLatexFromMathEl(cur)) return cur;
+          } else if (tag === 'math' && !mathFallback) {
+            if (readLatexFromMathEl(cur)) mathFallback = cur;
+          }
         }
         cur = cur.parentNode;
       }
-      return null;
+      return mathFallback;
     }
 
     function extractDocxMathItemFromNode(mathEl) {
@@ -2313,6 +2445,26 @@
           latexToken: latexToken || (blk.latex ? `$$\n${blk.latex}\n$$` : ''),
           mathml: blk.mathml || '',
           ommlXml: blk.ommlXml || '',
+        };
+      }
+      const latex = readLatexFromMathEl(mathEl);
+      const tok = latexToken || (latex ? `$${latex}$` : '');
+      if (latex || tok) {
+        const blkEl = typeof mathEl.closest === 'function' ? mathEl.closest('.paper-block[data-idx]') : null;
+        const blk = blkEl ? blocks[Number(blkEl.dataset.idx)] : null;
+        const fallbackBodyIdx = (bodyIdxAttr !== null && bodyIdxAttr !== '' && Number.isFinite(Number(bodyIdxAttr)))
+          ? Number(bodyIdxAttr)
+          : (blk && Number.isInteger(blk.bodyIndex) ? blk.bodyIndex : -1);
+        const mmlNode = String(mathEl.tagName || '').toLowerCase() === 'math'
+          ? mathEl
+          : (typeof mathEl.querySelector === 'function' ? mathEl.querySelector('math') : null);
+        return {
+          bodyIndex: fallbackBodyIdx,
+          placeholder: '',
+          latex,
+          latexToken: tok,
+          mathml: mmlNode ? (mmlNode.outerHTML || '') : '',
+          ommlXml: '',
         };
       }
       return null;
@@ -2373,8 +2525,8 @@
       let outText = '';
       const singleMathEl = findAncestorMathNode(range.commonAncestorContainer, sheetEl);
       if (singleMathEl) {
-        outText = singleMathEl.getAttribute('data-math-src') || '';
         const item = extractDocxMathItemFromNode(singleMathEl);
+        outText = singleMathEl.getAttribute('data-math-src') || (item && item.latexToken) || '';
         if (item) docxItems.push(item);
       } else {
         const r = range.cloneRange();
@@ -2383,16 +2535,18 @@
         const mEnd = findAncestorMathNode(r.endContainer, sheetEl);
         if (mEnd) r.setEndAfter(mEnd);
         const frag = r.cloneContents();
-        const hasMath = Boolean(mStart || mEnd || frag.querySelector('[data-math-src]'));
+        const mathNodes = Array.from(frag.querySelectorAll('[data-math-src], .paper-math-inline, math'));
+        const hasMath = Boolean(mStart || mEnd || mathNodes.length > 0);
         const hasUi = Boolean(frag.querySelector(COPY_UI_STRIP_SEL));
         if (!hasMath && !hasUi) return;
         Array.from(frag.querySelectorAll(COPY_UI_STRIP_SEL)).forEach((n) => {
           if (n.parentNode) n.parentNode.removeChild(n);
         });
-        for (const mEl of Array.from(frag.querySelectorAll('[data-math-src]'))) {
+        for (const mEl of Array.from(frag.querySelectorAll('[data-math-src], .paper-math-inline, math'))) {
           if (!mEl.parentNode) continue;
-          const src = mEl.getAttribute('data-math-src') || '';
           const item = extractDocxMathItemFromNode(mEl);
+          const src = mEl.getAttribute('data-math-src') || (item && item.latexToken) || '';
+          if (!src) continue;
           if (item) docxItems.push(item);
           mEl.parentNode.replaceChild(document.createTextNode(src), mEl);
         }
@@ -2657,6 +2811,57 @@
       window.addEventListener('blur', d.onBlur);
     });
 
+    function cleanupTextSelection() {
+      const s = textSelState;
+      textSelState = null;
+      if (s) {
+        if (s.onMove) window.removeEventListener('pointermove', s.onMove, true);
+        if (s.onUp) window.removeEventListener('pointerup', s.onUp, true);
+        if (s.onCancel) window.removeEventListener('pointercancel', s.onCancel, true);
+        if (s.onBlur) window.removeEventListener('blur', s.onBlur);
+      }
+      sheetEl.classList.remove('is-text-selecting');
+    }
+
+    sheetEl.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return;
+      const targetEl = toTargetEl(e.target);
+      if (!targetEl || !targetEl.closest) return;
+      const blkEl = targetEl.closest('.paper-block');
+      if (!blkEl || blkEl.classList.contains('editing')) return;
+      if (targetEl.closest('.block-hover-tag, .blk-drag-handle, button, input, textarea, select')) return;
+      cleanupTextSelection();
+      const s = {
+        pointerId: e.pointerId,
+        startX: e.clientX,
+        startY: e.clientY,
+        active: false,
+        onMove: null,
+        onUp: null,
+        onCancel: null,
+        onBlur: null,
+      };
+      s.onMove = (ev) => {
+        if (textSelState !== s || (ev.pointerId !== undefined && s.pointerId !== undefined && ev.pointerId !== s.pointerId)) return;
+        if (!s.active && Math.hypot(ev.clientX - s.startX, ev.clientY - s.startY) > 3) {
+          s.active = true;
+          sheetEl.classList.add('is-text-selecting');
+        }
+      };
+      s.onUp = (ev) => {
+        if (textSelState === s && (ev.pointerId === undefined || s.pointerId === undefined || ev.pointerId === s.pointerId)) {
+          cleanupTextSelection();
+        }
+      };
+      s.onCancel = () => { if (textSelState === s) cleanupTextSelection(); };
+      s.onBlur = () => { if (textSelState === s) cleanupTextSelection(); };
+      textSelState = s;
+      window.addEventListener('pointermove', s.onMove, true);
+      window.addEventListener('pointerup', s.onUp, true);
+      window.addEventListener('pointercancel', s.onCancel, true);
+      window.addEventListener('blur', s.onBlur);
+    });
+
     let mdStartedInEditing = false;
     container.addEventListener('mousedown', (e) => {
       const targetEl = toTargetEl(e.target);
@@ -2744,6 +2949,7 @@
       isDocxMode() { return docKind === 'docx'; },
       clear() {
         cleanupDrag();
+        cleanupTextSelection();
         clearImgCache();
         clearPropBlobs();
         clearPendingAnchorLock();
@@ -2783,6 +2989,10 @@
       scrollToBookmark,
       scrollToProposal,
       scrollToTag,
+      getProposalTargetBlock(prop) {
+        const idx = findBlockIdxForProposal(prop);
+        return idx >= 0 ? (blocks[idx] || null) : null;
+      },
       scrollToBlockIndex(idx) {
         if (!Number.isInteger(idx) || idx < 0 || idx >= blocks.length) return false;
         const el = sheetEl.querySelector(`.paper-block[data-idx="${idx}"]`);

@@ -1061,7 +1061,7 @@ def verify_rendered_proposal_and_tag_math(cdp, work_dir: Path, base_url: str):
     cdp.eval("document.querySelector('.prop-review-card [data-view-mode=\"preview\"]').click()")
     wait_for(cdp, "document.querySelectorAll('.prop-review-card .prop-preview-box math').length >= 1")
     cdp.eval("document.querySelector('.prop-review-card [data-view-mode=\"raw_diff\"]').click()")
-    wait_for(cdp, "document.querySelector('.prop-review-card .prop-diff-box').textContent.includes('⟦公式1⟧')")
+    wait_for(cdp, "Boolean(document.querySelector('.prop-review-card .prop-diff-box:not(.prop-diff-rendered)')) && document.querySelector('.prop-review-card .prop-diff-box').textContent.includes('$F(k)=X(k)$')")
     print("RENDERED_PROPOSAL_AND_TAG_MATH_E2E_PASSED")
 
 
@@ -2125,6 +2125,139 @@ def verify_live_selection_context(cdp, work_dir, base_url):
     print("LIVE_SELECTION_CONTEXT_E2E_PASSED")
 
 
+def verify_docx_formula_audit_and_table_math(cdp, work_dir: Path, base_url: str):
+    docx_f = work_dir / "docx_formula_audit.docx"
+    W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+    M = "http://schemas.openxmlformats.org/officeDocument/2006/math"
+    om_lam = '<m:oMath><m:sSub><m:e><m:r><m:t>λ</m:t></m:r></m:e><m:sub><m:r><m:t>m</m:t></m:r></m:sub></m:sSub></m:oMath>'
+    om_cfull_short = '<m:oMath><m:sSub><m:e><m:r><m:t>C</m:t></m:r></m:e><m:sub><m:r><m:rPr><m:sty m:val="p"/></m:rPr><m:t>full</m:t></m:r></m:sub></m:sSub></m:oMath>'
+    om_g_range = '<m:oMath><m:r><m:t>g∈[0,1]</m:t></m:r></m:oMath>'
+    om_cfull = '<m:oMath><m:sSub><m:e><m:r><m:t>C</m:t></m:r></m:e><m:sub><m:r><m:rPr><m:sty m:val="p"/></m:rPr><m:t>full</m:t></m:r></m:sub></m:sSub><m:r><m:t>∈ </m:t></m:r><m:sSup><m:e><m:r><m:t>ℝ</m:t></m:r></m:e><m:sup><m:r><m:t>M</m:t></m:r></m:sup></m:sSup></m:oMath>'
+    om_cempty = '<m:oMath><m:sSub><m:e><m:r><m:t>C</m:t></m:r></m:e><m:sub><m:r><m:rPr><m:sty m:val="p"/></m:rPr><m:t>empty</m:t></m:r></m:sub></m:sSub><m:r><m:t>∈ </m:t></m:r><m:sSup><m:e><m:r><m:t>ℝ</m:t></m:r></m:e><m:sup><m:r><m:t>M</m:t></m:r></m:sup></m:sSup></m:oMath>'
+    om_disp = '<m:oMathPara><m:oMath><m:sSup><m:e><m:r><m:t>a</m:t></m:r></m:e><m:sup><m:r><m:t>2</m:t></m:r></m:sup></m:sSup><m:r><m:t>+</m:t></m:r><m:sSup><m:e><m:r><m:t>b</m:t></m:r></m:e><m:sup><m:r><m:t>2</m:t></m:r></m:sup></m:sSup><m:r><m:t>=</m:t></m:r><m:sSup><m:e><m:r><m:t>c</m:t></m:r></m:e><m:sup><m:r><m:t>2</m:t></m:r></m:sup></m:sSup></m:oMath></m:oMathPara>'
+    tbl_xml = (
+        '<w:tbl>'
+        '<w:tr><w:tc><w:p><w:r><w:rPr><w:b/></w:rPr><w:t>符号</w:t></w:r></w:p></w:tc>'
+        '<w:tc><w:p><w:r><w:rPr><w:b/></w:rPr><w:t>含义说明</w:t></w:r></w:p></w:tc>'
+        '<w:tc><w:p><w:r><w:rPr><w:b/></w:rPr><w:t>数学表达</w:t></w:r></w:p></w:tc></w:tr>'
+        f'<w:tr><w:tc><w:p>{om_lam}</w:p></w:tc><w:tc><w:p><w:r><w:t>正则化权重系数</w:t></w:r></w:p></w:tc><w:tc><w:p>{om_g_range}</w:p></w:tc></w:tr>'
+        f'<w:tr><w:tc><w:p>{om_cfull_short}</w:p></w:tc><w:tc><w:p><w:r><w:t>满载参考测量向量</w:t></w:r></w:p></w:tc><w:tc><w:p>{om_cfull}</w:p></w:tc></w:tr>'
+        '</w:tbl>'
+    )
+    doc_xml = (
+        f'<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="{W}" xmlns:m="{M}"><w:body>'
+        f'{tbl_xml}'
+        f'<w:p><w:r><w:t>模型标定采用满载向量 </w:t></w:r>{om_cfull}<w:r><w:t> 与空载向量 </w:t></w:r>{om_cempty}<w:r><w:t> 作为归一化基准。</w:t></w:r></w:p>'
+        f'<w:p>{om_disp}</w:p>'
+        '</w:body></w:document>'
+    )
+    with zipfile.ZipFile(docx_f, "w") as z:
+        z.writestr("[Content_Types].xml", '<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>')
+        z.writestr("_rels/.rels", '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>')
+        z.writestr("word/document.xml", doc_xml)
+
+    cdp.eval(f"""(() => {{
+      const bar = document.getElementById('pathInputBar');
+      if (bar.classList.contains('hidden')) document.getElementById('btnTogglePathEdit').click();
+      document.getElementById('filePathInput').value = {json.dumps(str(docx_f))};
+      document.getElementById('btnOpenPath').click();
+    }})()""")
+    wait_for(cdp, "document.getElementById('fileNameLabel').textContent === 'docx_formula_audit.docx' && document.querySelectorAll('.paper-table math').length >= 2")
+    tbl_math_cnt = cdp.eval("document.querySelectorAll('.paper-table math').length")
+    assert tbl_math_cnt >= 2, f"Expected >=2 MathML nodes inside .paper-table, got {tbl_math_cnt}"
+
+    with urllib.request.urlopen(f"{base_url}/api/file?path={urllib.parse.quote(str(docx_f), safe='')}", timeout=10) as resp:
+        opened = json.loads(resp.read().decode("utf-8"))
+    blks = opened["docx"]["blocks"]
+    inline_blk = next(b for b in blks if b["type"] == "paragraph")
+    math_blk = next(b for b in blks if b["type"] == "math")
+
+    for payload in [
+        {
+            "mdPath": str(docx_f), "targetKind": "block", "bodyIndex": inline_blk["bodyIndex"],
+            "baseText": inline_blk["raw"],
+            "proposedText": inline_blk["raw"].replace("⟦公式1⟧", "$C_{\\mathrm{full}}$"),
+            "rationale": "将 ⟦公式1⟧ 简化为纯符号 $C_{\\mathrm{full}}$，保留 ⟦公式2⟧ 原公式",
+            "workerLabel": "主对话", "ticketId": "F1",
+        },
+        {
+            "mdPath": str(docx_f), "targetKind": "block", "bodyIndex": math_blk["bodyIndex"],
+            "baseText": f"$${math_blk['latex']}$$",
+            "proposedText": "$$x^2 + y^2 = z^2$$",
+            "rationale": "统一独立公式变量符号为 $x^2 + y^2 = z^2$",
+            "workerLabel": "主对话", "ticketId": "F2",
+        },
+    ]:
+        req = urllib.request.Request(
+            f"{base_url}/api/proposals/submit",
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json"}, method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            assert json.loads(resp.read().decode("utf-8"))["ok"]
+
+    wait_for(cdp, "document.querySelectorAll('#paperSheet .prop-review-card').length === 2")
+    cards_chk = cdp.eval("""(() => {
+      const cards = Array.from(document.querySelectorAll('#paperSheet .prop-review-card'));
+      const [cIn, cDisp] = cards;
+      return {
+        chips: cards.map(c => (c.querySelector('.prop-chip-formula')?.textContent || '').trim()),
+        inDelMath: cIn.querySelectorAll('.prop-diff-del math, .prop-diff-del .katex').length,
+        inAddMath: cIn.querySelectorAll('.prop-diff-add math, .prop-diff-add .katex').length,
+        inHasRawTok: (cIn.querySelector('.prop-diff-rendered')?.textContent || '').includes('⟦公式'),
+        dispOldMath: cDisp.querySelectorAll('.prop-math-diff-old math, .prop-math-diff-old .katex').length,
+        dispNewMath: cDisp.querySelectorAll('.prop-math-diff-new math, .prop-math-diff-new .katex').length,
+      };
+    })()""")
+    assert len(cards_chk["chips"]) == 2 and all("公式审计" in ch for ch in cards_chk["chips"]), cards_chk
+    assert cards_chk["inDelMath"] >= 1 and cards_chk["inAddMath"] >= 1 and not cards_chk["inHasRawTok"], cards_chk
+    assert cards_chk["dispOldMath"] >= 1 and cards_chk["dispNewMath"] >= 1, cards_chk
+
+    cdp.eval("document.getElementById('paperCanvas').scrollTop = 0")
+    time.sleep(0.3)
+    cdp.shot(SHOT_DIR / "21_docx_formula_audit_and_table_math.png")
+
+    # Switch inline card to raw_diff ('源码') and verify ⟦公式1⟧ expanded to LaTeX (\in / \mathbb{R})
+    cdp.eval("document.querySelectorAll('#paperSheet .prop-review-card')[0].querySelector('[data-view-mode=\"raw_diff\"]').click()")
+    wait_for(cdp, "Boolean(document.querySelectorAll('#paperSheet .prop-review-card')[0].querySelector('.prop-diff-box:not(.prop-diff-rendered)'))")
+    raw_diff_chk = cdp.eval("""(() => {
+      const c0 = document.querySelectorAll('#paperSheet .prop-review-card')[0];
+      const box = c0.querySelector('.prop-diff-box');
+      return {
+        delTxt: Array.from(c0.querySelectorAll('.prop-diff-del')).map(e => e.textContent).join(''),
+        boxTxt: box ? box.textContent : '',
+      };
+    })()""")
+    assert "\\in" in raw_diff_chk["delTxt"] and "\\mathbb" in raw_diff_chk["delTxt"] and "\\mathbb{R}" in raw_diff_chk["boxTxt"] and "⟦公式" not in raw_diff_chk["boxTxt"], f"Expected expanded LaTeX diff in raw_diff, got: {raw_diff_chk!r}"
+    time.sleep(0.25)
+    cdp.shot(SHOT_DIR / "21b_docx_formula_audit_raw_diff.png")
+
+    # Click '✓ 采纳修改' on both cards in live UI (exercises offline Temml mathmlFallbacks end-to-end)
+    cdp.eval("document.querySelectorAll('#paperSheet .prop-review-card')[0].querySelector('.prop-btn-accept').click()")
+    wait_for(cdp, "document.querySelectorAll('#paperSheet .prop-review-card').length === 1")
+    cdp.eval("document.querySelector('#paperSheet .prop-review-card .prop-btn-accept').click()")
+    wait_for(cdp, "document.querySelectorAll('#paperSheet .prop-review-card').length === 0 && document.getElementById('reviewBadge').classList.contains('hidden')")
+    wait_for(cdp, "document.querySelectorAll('.paper-type-paragraph .paper-math-inline math').length === 2 && (document.querySelector('.paper-type-math math')?.textContent || '').includes('x') && (document.querySelector('.paper-type-math math')?.textContent || '').includes('z')")
+
+    with zipfile.ZipFile(docx_f, "r") as z:
+        body = ET.fromstring(z.read("word/document.xml")).find(f"{{{W}}}body")
+        ps = body.findall(f"{{{W}}}p")
+        in_oms = ps[0].findall(f"{{{M}}}oMath")
+        assert len(in_oms) == 2, f"Expected 2 inline <m:oMath>, got {len(in_oms)}"
+        t1, t2 = "".join(in_oms[0].itertext()), "".join(in_oms[1].itertext())
+        assert "C" in t1 and "full" in t1 and "ℝ" not in t1, f"Formula 1 not updated cleanly: {t1!r}"
+        assert "empty" in t2 and "ℝ" in t2, f"Formula 2 should remain untouched: {t2!r}"
+        disp_om = ps[1].find(f"{{{M}}}oMathPara/{{{M}}}oMath")
+        disp_txt = "".join(disp_om.itertext()) if disp_om is not None else ""
+        assert all(ch in disp_txt for ch in ("x", "y", "z")) and "a" not in disp_txt, f"Display math not updated cleanly: {disp_txt!r}"
+
+    q_fa = urllib.parse.quote(str(docx_f), safe="")
+    with urllib.request.urlopen(f"{base_url}/api/proposals?file={q_fa}&status=pending_review", timeout=10) as resp:
+        rem_fa = json.loads(resp.read().decode("utf-8"))
+    assert len(rem_fa.get("items", [])) == 0, f"Expected 0 pending proposals after accept, got: {rem_fa}"
+    print("DOCX_FORMULA_AUDIT_AND_TABLE_MATH_E2E_PASSED")
+
+
 def main():
     assert SAMPLE_MD.exists(), f"Missing sample fixture: {SAMPLE_MD}"
     assert EDGE_BIN.exists(), f"Missing browser binary: {EDGE_BIN}"
@@ -2161,6 +2294,7 @@ def main():
         verify_a4_visual_pagination(cdp, work_dir)
         verify_live_selection_context(cdp, work_dir, base_url)
         verify_seamless_hot_reload(cdp, work_dir)
+        verify_docx_formula_audit_and_table_math(cdp, work_dir, base_url)
         verify_real_word_render(base_url, work_dir)
 
         assert len(cdp.errors) == 0, f"Console/JS errors: {cdp.errors}"

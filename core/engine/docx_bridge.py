@@ -27,7 +27,7 @@ from docx_xml import (
 )
 from docx_math import (
     EXTRA_OMML_KEY_RE, MATHML_NS, MAX_EXTRA_OMML_BYTES, MAX_EXTRA_OMML_ITEMS,
-    MAX_EXTRA_OMML_NODES, MAX_LATEX_CHARS, _ALLOWED_OMML_ATTR_NS, _EXTRA_OMML_PARSER,
+    MAX_EXTRA_OMML_NODES, MAX_INLINE_LATEX_SPANS, MAX_LATEX_CHARS, _ALLOWED_OMML_ATTR_NS, _EXTRA_OMML_PARSER,
     _FORBIDDEN_TEX_MACRO_RE, _LATEX_CMD_END_RE, _MML_ACC_CHARS, _MML_BAR_CHARS,
     _MML_NARY_OPS, _OFFICE_XSLT_CACHE, _OMML_ACC_MAP, _OMML_DELIM_MAP,
     _OMML_KNOWN_FUNCS, _OMML_NARY_MAP, _OMML_SKIP_PROPS, _OMML_UNICODE_TO_LATEX,
@@ -40,7 +40,9 @@ from docx_math import (
     _omml_val, _parse_extra_ommls, _parse_safe_mathml_root, _sanitize_pandoc_stderr,
     _serialize_omml_xml, _split_xml_tag, _tokenize_math_text,
     _validate_latex_math_input, _validate_omml_subtree,
+    compile_inline_latex_tokens,
     latex_to_omml as _docx_math_latex_to_omml, omml_to_mathml,
+    strip_display_math_delimiters,
 )
 from docx_spec import (
     _CAPTION_PREFIX_RE, _CAPTION_PROSE_PRED_RE, _apply_role_spec_to_p,
@@ -132,7 +134,7 @@ def _iter_p_inline_nodes(container, *, include_soft: bool = False, depth: int = 
         loc = _local(ch.tag)
         if loc in ("r", "oMath"):
             yield ch
-        elif include_soft and loc in ("hyperlink", "smartTag", "customXml"):
+        elif include_soft and loc in ("hyperlink", "smartTag", "customXml", "oMathPara"):
             yield from _iter_p_inline_nodes(ch, include_soft=True, depth=depth + 1)
         elif include_soft and ch.tag == f"{MC}AlternateContent":
             choice = ch.find(f"{MC}Choice")
@@ -183,7 +185,9 @@ def _p_inline_html(p, is_heading: bool = False) -> str:
                 seg = f"<strong>{seg}</strong>"
             chunks.append(seg)
         elif loc == "oMath":
-            chunks.append(f'<span class="paper-math-inline">{omml_to_mathml(ch, False)}</span>')
+            tex = _omml_to_latex(ch)
+            src_attr = f' data-math-src="{html.escape("$" + tex + "$", quote=True)}"' if tex else ""
+            chunks.append(f'<span class="paper-math-inline"{src_attr}>{omml_to_mathml(ch, False)}</span>')
     return "".join(chunks)
 
 
@@ -446,15 +450,32 @@ def parse_docx(docx_path: str) -> dict:
                     plain_lines.append(raw_eq)
                     continue
                 rows = []
+                cell_html_rows = []
+                has_cell_html = False
                 complex_reason = _has_complex_table(child)
                 for tr in child.findall(f"{W}tr"):
                     row_cells = []
+                    row_htmls = []
                     for tc in tr.findall(f"{W}tc"):
-                        cell_txt = "\n".join(_p_text(p) for p in tc.findall(f"{W}p")).strip()
+                        ps = tc.findall(f"{W}p")
+                        cell_txt = "\n".join(_p_text(p) for p in ps).strip()
                         row_cells.append(cell_txt)
+                        p_htmls = [_p_inline_html(p) for p in ps]
+                        while p_htmls and not p_htmls[0].strip():
+                            p_htmls.pop(0)
+                        while p_htmls and not p_htmls[-1].strip():
+                            p_htmls.pop()
+                        cell_html = "<br>".join(p_htmls)
+                        if not has_cell_html and (
+                            tc.find(f".//{M}oMath") is not None
+                            or any(tag in cell_html for tag in ("<strong>", "<em>", "<sup", "<sub>"))
+                        ):
+                            has_cell_html = True
+                        row_htmls.append(cell_html)
                     rows.append(row_cells)
+                    cell_html_rows.append(row_htmls)
                 pipe = _rows_to_pipe(rows)
-                blocks.append({
+                tbl_blk = {
                     "bodyIndex": idx, "startLine": idx, "endLine": idx,
                     "type": "table", "role": "table", "raw": pipe, "rows": rows,
                     "editable": not bool(complex_reason),
@@ -463,7 +484,10 @@ def parse_docx(docx_path: str) -> dict:
                     "hardLocked": bool(complex_reason),
                     "lockReason": complex_reason,
                     "protectedReason": complex_reason,
-                })
+                }
+                if has_cell_html:
+                    tbl_blk["cellHtmlRows"] = cell_html_rows
+                blocks.append(tbl_blk)
                 plain_lines.append(pipe)
                 continue
             if loc != "p":
@@ -1214,7 +1238,10 @@ def patch_docx(docx_path: str, payload: dict, *, force=None) -> dict:
         if force is None
         else bool(force)
     )
-    extra_ommls = _parse_extra_ommls(payload.get("extraOmmls"))
+    raw_extra = payload.get("extraOmmls")
+    extra_ommls = _parse_extra_ommls(raw_extra)
+    compile_latex_math = bool(payload.get("compileLatexMath", False))
+    mathml_fallbacks = payload.get("mathmlFallbacks") if isinstance(payload.get("mathmlFallbacks"), dict) else {}
 
     with zipfile.ZipFile(abs_path, "r") as zin:
         rels = _load_rels(zin)
@@ -1232,6 +1259,18 @@ def patch_docx(docx_path: str, payload: dict, *, force=None) -> dict:
 
     if op == "insert_after":
         text = str(payload.get("text") or "在此输入新段落…")
+        if compile_latex_math:
+            text, merged_extra, compiled_count = compile_inline_latex_tokens(
+                text,
+                extra_ommls=raw_extra,
+                mathml_fallbacks=mathml_fallbacks,
+                latex_to_omml_fn=latex_to_omml,
+            )
+            if compiled_count > 0:
+                extra_ommls = _parse_extra_ommls(
+                    merged_extra,
+                    max_items=MAX_EXTRA_OMML_ITEMS + MAX_INLINE_LATEX_SPANS,
+                )
         new_p = _make_new_paragraph(body, body_idx, text, role or "paragraph", spec, style_ids, extra_ommls=extra_ommls)
         body.insert(body_idx + 1, new_p)
     elif op == "delete":
@@ -1258,9 +1297,22 @@ def patch_docx(docx_path: str, payload: dict, *, force=None) -> dict:
             if lock_kind == "soft" and not force_unlock:
                 raise ValueError("该段落包含超链接或特殊内联元素，请双击确认解锁后再编辑")
             is_hd = (role in ("h1", "h2", "h3")) if role else (_detect_heading_level(target, style_meta) > 0)
+            text_to_write = str(payload.get("text") or "")
+            if compile_latex_math:
+                text_to_write, merged_extra, compiled_count = compile_inline_latex_tokens(
+                    text_to_write,
+                    extra_ommls=raw_extra,
+                    mathml_fallbacks=mathml_fallbacks,
+                    latex_to_omml_fn=latex_to_omml,
+                )
+                if compiled_count > 0:
+                    extra_ommls = _parse_extra_ommls(
+                        merged_extra,
+                        max_items=MAX_EXTRA_OMML_ITEMS + MAX_INLINE_LATEX_SPANS,
+                    )
             _replace_p_runs_preserving_props(
                 target,
-                str(payload.get("text") or ""),
+                text_to_write,
                 parse_inline=True,
                 is_heading=is_hd,
                 flatten_soft=(lock_kind == "soft"),
@@ -1294,7 +1346,16 @@ def patch_docx(docx_path: str, payload: dict, *, force=None) -> dict:
     elif op == "update_math":
         omml_xml = payload.get("ommlXml")
         if not isinstance(omml_xml, str) or not omml_xml.strip():
-            raise ValueError("update_math 缺少有效的 ommlXml 参数")
+            if "latex" not in payload or not isinstance(payload.get("latex"), str):
+                raise ValueError("update_math 缺少有效的 ommlXml 或 latex 参数")
+            clean_latex = strip_display_math_delimiters(payload.get("latex", ""))
+            mml_fb = payload.get("mathmlFallback") or payload.get("mathml") or ""
+            if not isinstance(mml_fb, str):
+                mml_fb = ""
+            conv = latex_to_omml(clean_latex, display=True, mathml_fallback=mml_fb)
+            if not isinstance(conv, dict) or not conv.get("ok") or not conv.get("ommlXml"):
+                raise ValueError((conv.get("error") if isinstance(conv, dict) else None) or "独立公式 LaTeX 转换失败")
+            omml_xml = conv["ommlXml"]
         new_om = _parse_extra_ommls({"⟦公式1⟧": omml_xml})["⟦公式1⟧"]
         if loc == "p":
             omp = target.find(f"{M}oMathPara")

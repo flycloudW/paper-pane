@@ -85,25 +85,25 @@ def _omml_node_to_mml(el, depth: int = 0) -> str:
             return f"<mtext>{html.escape(txt)}</mtext>"
         return _tokenize_math_text(txt)
     if loc == "f":
-        return f"<mfrac>{_omml_children_mml(el.find(f'{M}num'))}{_omml_children_mml(el.find(f'{M}den'))}</mfrac>"
+        return f"<mfrac>{_omml_children_mml(el.find(f'{M}num'), depth + 1)}{_omml_children_mml(el.find(f'{M}den'), depth + 1)}</mfrac>"
     if loc == "sSup":
-        return f"<msup>{_omml_children_mml(el.find(f'{M}e'))}{_omml_children_mml(el.find(f'{M}sup'))}</msup>"
+        return f"<msup>{_omml_children_mml(el.find(f'{M}e'), depth + 1)}{_omml_children_mml(el.find(f'{M}sup'), depth + 1)}</msup>"
     if loc == "sSub":
-        return f"<msub>{_omml_children_mml(el.find(f'{M}e'))}{_omml_children_mml(el.find(f'{M}sub'))}</msub>"
+        return f"<msub>{_omml_children_mml(el.find(f'{M}e'), depth + 1)}{_omml_children_mml(el.find(f'{M}sub'), depth + 1)}</msub>"
     if loc == "sSubSup":
-        return f"<msubsup>{_omml_children_mml(el.find(f'{M}e'))}{_omml_children_mml(el.find(f'{M}sub'))}{_omml_children_mml(el.find(f'{M}sup'))}</msubsup>"
+        return f"<msubsup>{_omml_children_mml(el.find(f'{M}e'), depth + 1)}{_omml_children_mml(el.find(f'{M}sub'), depth + 1)}{_omml_children_mml(el.find(f'{M}sup'), depth + 1)}</msubsup>"
     if loc == "rad":
         deg = el.find(f"{M}deg")
-        base = _omml_children_mml(el.find(f"{M}e"))
+        base = _omml_children_mml(el.find(f"{M}e"), depth + 1)
         if deg is not None and len(deg):
-            return f"<mroot>{base}{_omml_children_mml(deg)}</mroot>"
+            return f"<mroot>{base}{_omml_children_mml(deg, depth + 1)}</mroot>"
         return f"<msqrt>{base}</msqrt>"
     if loc == "d":
         dpr = el.find(f"{M}dPr")
         beg = html.escape(_omml_val(dpr, "begChr", "("))
         end = html.escape(_omml_val(dpr, "endChr", ")"))
         sep = html.escape(_omml_val(dpr, "sepChr", ","))
-        es = [_omml_children_mml(c) for c in el.findall(f"{M}e")]
+        es = [_omml_children_mml(c, depth + 1) for c in el.findall(f"{M}e")]
         mid = f"<mo>{sep}</mo>".join(es)
         return f"<mrow><mo>{beg}</mo>{mid}<mo>{end}</mo></mrow>"
     if loc == "nary":
@@ -111,40 +111,40 @@ def _omml_node_to_mml(el, depth: int = 0) -> str:
         op = html.escape(_omml_val(npr, "chr", "∫"))
         sub = el.find(f"{M}sub")
         sup = el.find(f"{M}sup")
-        body = _omml_children_mml(el.find(f"{M}e"))
+        body = _omml_children_mml(el.find(f"{M}e"), depth + 1)
         has_sub = sub is not None and len(sub) > 0
         has_sup = sup is not None and len(sup) > 0
         if has_sub and has_sup:
-            head = f"<msubsup><mo>{op}</mo>{_omml_children_mml(sub)}{_omml_children_mml(sup)}</msubsup>"
+            head = f"<msubsup><mo>{op}</mo>{_omml_children_mml(sub, depth + 1)}{_omml_children_mml(sup, depth + 1)}</msubsup>"
         elif has_sub:
-            head = f"<msub><mo>{op}</mo>{_omml_children_mml(sub)}</msub>"
+            head = f"<msub><mo>{op}</mo>{_omml_children_mml(sub, depth + 1)}</msub>"
         elif has_sup:
-            head = f"<msup><mo>{op}</mo>{_omml_children_mml(sup)}</msup>"
+            head = f"<msup><mo>{op}</mo>{_omml_children_mml(sup, depth + 1)}</msup>"
         else:
             head = f"<mo>{op}</mo>"
         return f"<mrow>{head}{body}</mrow>"
     if loc == "acc":
         ch = html.escape(_omml_val(el.find(f"{M}accPr"), "chr", "^"))
-        return f"<mover>{_omml_children_mml(el.find(f'{M}e'))}<mo>{ch}</mo></mover>"
+        return f"<mover>{_omml_children_mml(el.find(f'{M}e'), depth + 1)}<mo>{ch}</mo></mover>"
     if loc == "bar":
         pos = _omml_val(el.find(f"{M}barPr"), "pos", "top")
         tag = "munder" if pos == "bot" else "mover"
-        return f"<{tag}>{_omml_children_mml(el.find(f'{M}e'))}<mo>‾</mo></{tag}>"
+        return f"<{tag}>{_omml_children_mml(el.find(f'{M}e'), depth + 1)}<mo>‾</mo></{tag}>"
     if loc == "func":
-        return f"<mrow>{_omml_children_mml(el.find(f'{M}fName'))}{_omml_children_mml(el.find(f'{M}e'))}</mrow>"
+        return f"<mrow>{_omml_children_mml(el.find(f'{M}fName'), depth + 1)}{_omml_children_mml(el.find(f'{M}e'), depth + 1)}</mrow>"
     if loc in ("limLow", "limUpp"):
         tag = "munder" if loc == "limLow" else "mover"
-        return f"<{tag}>{_omml_children_mml(el.find(f'{M}e'))}{_omml_children_mml(el.find(f'{M}lim'))}</{tag}>"
+        return f"<{tag}>{_omml_children_mml(el.find(f'{M}e'), depth + 1)}{_omml_children_mml(el.find(f'{M}lim'), depth + 1)}</{tag}>"
     if loc == "m":
         rows = []
         for mr in el.findall(f"{M}mr"):
-            cells = "".join(f"<mtd>{_omml_children_mml(c)}</mtd>" for c in mr.findall(f"{M}e"))
+            cells = "".join(f"<mtd>{_omml_children_mml(c, depth + 1)}</mtd>" for c in mr.findall(f"{M}e"))
             rows.append(f"<mtr>{cells}</mtr>")
         return f"<mtable>{''.join(rows)}</mtable>"
     if loc == "eqArr":
-        rows = "".join(f"<mtr><mtd>{_omml_children_mml(c)}</mtd></mtr>" for c in el.findall(f"{M}e"))
+        rows = "".join(f"<mtr><mtd>{_omml_children_mml(c, depth + 1)}</mtd></mtr>" for c in el.findall(f"{M}e"))
         return f"<mtable>{rows}</mtable>"
-    return _omml_children_mml(el)
+    return _omml_children_mml(el, depth + 1)
 
 
 def omml_to_mathml(el, display_block: bool = True) -> str:
@@ -476,13 +476,14 @@ def _validate_omml_subtree(om_el, key: str):
             stack.append((ch, depth + 1, ns, loc))
 
 
-def _parse_extra_ommls(raw_extra) -> dict:
+def _parse_extra_ommls(raw_extra, *, max_items: int = MAX_EXTRA_OMML_ITEMS) -> dict:
     if raw_extra is None:
         return {}
     if not isinstance(raw_extra, dict):
         raise ValueError("extraOmmls 必须为字典对象")
-    if len(raw_extra) > MAX_EXTRA_OMML_ITEMS:
-        raise ValueError(f"extraOmmls 项数超过安全上限 ({MAX_EXTRA_OMML_ITEMS})")
+    limit = max(MAX_EXTRA_OMML_ITEMS, int(max_items))
+    if len(raw_extra) > limit:
+        raise ValueError(f"extraOmmls 项数超过安全上限 ({limit})")
     out = {}
     for key, val in raw_extra.items():
         if not isinstance(key, str) or not EXTRA_OMML_KEY_RE.match(key):
@@ -1026,3 +1027,189 @@ def latex_to_omml(
     if pandoc_err:
         raise ValueError(f"LaTeX 转 Word 公式失败，请检查 LaTeX 语法是否正确（{pandoc_err}）{fb_detail}")
     raise ValueError(f"未检测到 Pandoc 且未提供可用 MathML 回退{fb_detail}，请安装 Pandoc 或通过界面实时预览转换")
+
+
+MAX_INLINE_LATEX_SPANS = 64
+_EXISTING_MATH_TOK_RE = re.compile(r"⟦(?:粘贴)?公式(\d+)⟧")
+_PASTED_MATH_TOK_RE = re.compile(r"⟦粘贴公式(\d+)⟧")
+
+
+def _is_escaped_at(s: str, idx: int) -> bool:
+    bs = 0
+    k = idx - 1
+    while k >= 0 and s[k] == "\\":
+        bs += 1
+        k -= 1
+    return (bs % 2) == 1
+
+
+def _has_unescaped_seq(s: str, seq: str) -> bool:
+    pos = 0
+    step = len(seq)
+    while pos <= len(s) - step:
+        hit = s.find(seq, pos)
+        if hit < 0:
+            return False
+        if not _is_escaped_at(s, hit):
+            return True
+        pos = hit + 1
+    return False
+
+
+def strip_display_math_delimiters(raw: str) -> str:
+    if not isinstance(raw, str):
+        return ""
+    s = raw.strip()
+    if len(s) >= 4:
+        if s.startswith("$$") and s.endswith("$$") and not _is_escaped_at(s, len(s) - 2):
+            inner = s[2:-2]
+            if not _has_unescaped_seq(inner, "$$"):
+                return inner.strip()
+        if s.startswith("\\[") and s.endswith("\\]") and not _is_escaped_at(s, len(s) - 2):
+            inner = s[2:-2]
+            if not _has_unescaped_seq(inner, "\\]"):
+                return inner.strip()
+    return s
+
+
+def _find_inline_math_close(text: str, start_idx: int) -> int:
+    n = len(text)
+    j = start_idx + 1
+    while j < n:
+        ch = text[j]
+        if ch in ("\n", "\r"):
+            return -1
+        if ch == "⟦" and _EXISTING_MATH_TOK_RE.match(text, j):
+            return -1
+        if ch == "$" and not _is_escaped_at(text, j):
+            if j > start_idx + 1 and text[j - 1] not in (" ", "\t") and not (j + 1 < n and "0" <= text[j + 1] <= "9"):
+                return j
+            return -1
+        j += 1
+    return -1
+
+
+def _find_delim_math_close(text: str, start_idx: int, close_delim: str) -> int:
+    n = len(text)
+    j = start_idx + 2
+    while j < n:
+        ch = text[j]
+        if ch in ("\n", "\r"):
+            return -1
+        if ch == "⟦" and _EXISTING_MATH_TOK_RE.match(text, j):
+            return -1
+        if text.startswith(close_delim, j) and not _is_escaped_at(text, j):
+            return j
+        j += 1
+    return -1
+
+
+def compile_inline_latex_tokens(text: str, extra_ommls=None, mathml_fallbacks=None, *, latex_to_omml_fn=None):
+    src = str(text or "")
+    if extra_ommls is None:
+        next_extra = {}
+    elif isinstance(extra_ommls, dict):
+        next_extra = dict(extra_ommls)
+    else:
+        raise ValueError("extraOmmls 必须为字典对象")
+    fb_map = mathml_fallbacks if isinstance(mathml_fallbacks, dict) else {}
+    converter = latex_to_omml_fn if latex_to_omml_fn is not None else latex_to_omml
+
+    used_indices = {int(m.group(1)) for m in _PASTED_MATH_TOK_RE.finditer(src)}
+    for k in next_extra:
+        if isinstance(k, str):
+            km = _PASTED_MATH_TOK_RE.fullmatch(k)
+            if km:
+                used_indices.add(int(km.group(1)))
+
+    def alloc_token() -> str:
+        cand = 1
+        while cand in used_indices:
+            cand += 1
+        if cand > 99:
+            raise ValueError("单段编译公式槽位超过上限 (99)")
+        used_indices.add(cand)
+        return f"⟦粘贴公式{cand}⟧"
+
+    compiled_count = 0
+
+    def compile_span(raw_inner: str) -> str:
+        nonlocal compiled_count
+        if compiled_count >= MAX_INLINE_LATEX_SPANS:
+            raise ValueError(f"单段行内公式数量超过安全上限 ({MAX_INLINE_LATEX_SPANS})")
+        latex_clean = raw_inner.strip()
+        fb = fb_map.get(raw_inner)
+        if not isinstance(fb, str) or not fb.strip():
+            fb = fb_map.get(latex_clean)
+        fb_str = fb if isinstance(fb, str) else ""
+        res = converter(latex_clean, display=False, mathml_fallback=fb_str)
+        if not isinstance(res, dict) or not res.get("ok") or not res.get("ommlXml"):
+            err = res.get("error") if isinstance(res, dict) else ""
+            raise ValueError(err or f"行内公式转换失败: {latex_clean}")
+        tok = alloc_token()
+        next_extra[tok] = res["ommlXml"]
+        compiled_count += 1
+        return tok
+
+    out = []
+    i = 0
+    n = len(src)
+    while i < n:
+        if src[i] == "⟦":
+            tm = _EXISTING_MATH_TOK_RE.match(src, i)
+            if tm:
+                out.append(tm.group(0))
+                i = tm.end()
+                continue
+        if src[i] == "\\" and i + 1 < n and src[i + 1] in ("(", "["):
+            if not _is_escaped_at(src, i):
+                close_delim = "\\)" if src[i + 1] == "(" else "\\]"
+                close_idx = _find_delim_math_close(src, i, close_delim)
+                if close_idx >= i + 2:
+                    raw_inner = src[i + 2 : close_idx]
+                    if raw_inner.strip():
+                        out.append(compile_span(raw_inner))
+                    else:
+                        out.append(src[i : close_idx + 2])
+                    i = close_idx + 2
+                    continue
+            out.append(src[i : i + 2])
+            i += 2
+            continue
+        if src[i] == "$":
+            if _is_escaped_at(src, i):
+                out.append("$")
+                i += 1
+                continue
+            if i + 1 < n and src[i + 1] == "$":
+                if i + 2 < n and src[i + 2] == "$":
+                    j = i + 3
+                    while j < n and src[j] == "$":
+                        j += 1
+                    out.append(src[i:j])
+                    i = j
+                    continue
+                close_idx = _find_delim_math_close(src, i, "$$")
+                if close_idx >= i + 2:
+                    raw_inner = src[i + 2 : close_idx]
+                    if raw_inner.strip():
+                        out.append(compile_span(raw_inner))
+                    else:
+                        out.append(src[i : close_idx + 2])
+                    i = close_idx + 2
+                    continue
+                out.append("$$")
+                i += 2
+                continue
+            if i + 1 < n and src[i + 1] not in (" ", "\t", "\r", "\n"):
+                close_idx = _find_inline_math_close(src, i)
+                if close_idx > i + 1:
+                    out.append(compile_span(src[i + 1 : close_idx]))
+                    i = close_idx + 1
+                    continue
+        out.append(src[i])
+        i += 1
+
+    if compiled_count == 0:
+        return src, next_extra, 0
+    return "".join(out), next_extra, compiled_count

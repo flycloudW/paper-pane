@@ -563,6 +563,38 @@ export function collectLiveTextBlockSignatures(fullText, { isTex = false } = {})
   return { anchors, baseNorms };
 }
 
+function isEscapedAt(s, idx) {
+  let bs = 0;
+  for (let k = idx - 1; k >= 0 && s[k] === '\\'; k--) bs += 1;
+  return (bs % 2) === 1;
+}
+
+function hasUnescapedSeq(s, seq) {
+  let pos = 0;
+  while (pos <= s.length - seq.length) {
+    const hit = s.indexOf(seq, pos);
+    if (hit < 0) return false;
+    if (!isEscapedAt(s, hit)) return true;
+    pos = hit + 1;
+  }
+  return false;
+}
+
+export function stripDisplayMathDelimiters(raw) {
+  const s = String(raw ?? '').trim();
+  if (s.length >= 4) {
+    if (s.startsWith('$$') && s.endsWith('$$') && !isEscapedAt(s, s.length - 2)) {
+      const inner = s.slice(2, -2);
+      if (!hasUnescapedSeq(inner, '$$')) return inner.trim();
+    }
+    if (s.startsWith('\\[') && s.endsWith('\\]') && !isEscapedAt(s, s.length - 2)) {
+      const inner = s.slice(2, -2);
+      if (!hasUnescapedSeq(inner, '\\]')) return inner.trim();
+    }
+  }
+  return s;
+}
+
 export function collectLiveDocxSignatures(parsedDocx) {
   const anchors = new Set();
   const baseNorms = new Set();
@@ -579,8 +611,21 @@ export function collectLiveDocxSignatures(parsedDocx) {
     anchors.add(occ > 0 ? `${base}#${occ}` : base);
     const norm = normalizeBlockRaw(raw);
     if (norm) baseNorms.add(norm);
+    const mathLatex = b.type === 'math' && typeof b.latex === 'string' ? stripDisplayMathDelimiters(b.latex) : '';
+    const mathNorm = mathLatex ? normalizeBlockRaw(mathLatex) : '';
+    if (mathNorm) {
+      baseNorms.add(mathNorm);
+      anchors.add(computeBlockAnchor(mathLatex, 0));
+      anchors.add(computeBlockAnchor(`$$${mathLatex}$$`, 0));
+      anchors.add(computeBlockAnchor(`$$\n${mathLatex}\n$$`, 0));
+      anchors.add(computeBlockAnchor(`\\[${mathLatex}\\]`, 0));
+    }
     if (Number.isInteger(b.bodyIndex) && b.bodyIndex >= 0) {
-      bodyIndices.set(b.bodyIndex, norm);
+      if (mathNorm && mathNorm !== norm) {
+        bodyIndices.set(b.bodyIndex, new Set([norm, mathNorm].filter(Boolean)));
+      } else {
+        bodyIndices.set(b.bodyIndex, norm);
+      }
       anchors.add(`docx_b${b.bodyIndex}`);
     }
     if (b.imageRel) figRels.add(normRelKey(b.imageRel));
@@ -590,14 +635,20 @@ export function collectLiveDocxSignatures(parsedDocx) {
 
 function lookupBodyNorm(liveBodyIndices, bodyIndex) {
   if (!liveBodyIndices || !Number.isInteger(bodyIndex) || bodyIndex < 0) return { hit: false, norm: null };
+  const wrapVal = (v) => {
+    if (v === null || v === undefined) return null;
+    if (v instanceof Set) return v;
+    if (Array.isArray(v)) return new Set(v.map((x) => String(x ?? '')));
+    return String(v);
+  };
   if (liveBodyIndices instanceof Map) {
-    return liveBodyIndices.has(bodyIndex) ? { hit: true, norm: String(liveBodyIndices.get(bodyIndex) ?? '') } : { hit: false, norm: null };
+    return liveBodyIndices.has(bodyIndex) ? { hit: true, norm: wrapVal(liveBodyIndices.get(bodyIndex)) } : { hit: false, norm: null };
   }
   if (liveBodyIndices instanceof Set) {
     return liveBodyIndices.has(bodyIndex) ? { hit: true, norm: null } : { hit: false, norm: null };
   }
   if (typeof liveBodyIndices === 'object' && Object.prototype.hasOwnProperty.call(liveBodyIndices, String(bodyIndex))) {
-    return { hit: true, norm: String(liveBodyIndices[String(bodyIndex)] ?? '') };
+    return { hit: true, norm: wrapVal(liveBodyIndices[String(bodyIndex)]) };
   }
   return { hit: false, norm: null };
 }
@@ -618,13 +669,29 @@ export function clearStaleProposals(storePath, stagedDir, {
     }
     const anchor = String(item.anchor || '').trim();
     const baseNorm = normalizeBlockRaw(item.baseText || '');
+    const baseMathNorm = docxMode ? normalizeBlockRaw(stripDisplayMathDelimiters(item.baseText || '')) : '';
     const hasDupSuffix = anchor.includes('#');
     if (docxMode) {
       if (liveBodyIndices == null && liveAnchors == null && liveBaseNorms == null) return true;
+      const matchesNorm = (targetNorm) => {
+        if (targetNorm === null) return true;
+        if (targetNorm instanceof Set) {
+          return (Boolean(baseNorm) && targetNorm.has(baseNorm))
+            || (Boolean(baseMathNorm) && targetNorm.has(baseMathNorm));
+        }
+        return (Boolean(baseNorm) && targetNorm === baseNorm)
+          || (Boolean(baseMathNorm) && targetNorm === baseMathNorm);
+      };
+      const hasLiveBase = () => (
+        !liveBaseNorms
+        || !baseNorm
+        || liveBaseNorms.has(baseNorm)
+        || (Boolean(baseMathNorm) && liveBaseNorms.has(baseMathNorm))
+      );
       const bi = lookupBodyNorm(liveBodyIndices, Number(item.bodyIndex));
-      if (bi.hit && (!baseNorm || bi.norm === null || bi.norm === baseNorm)) return true;
-      if (anchor && liveAnchors != null && liveAnchors.has(anchor) && (!baseNorm || !liveBaseNorms || liveBaseNorms.has(baseNorm))) return true;
-      if (!hasDupSuffix && baseNorm && liveBaseNorms != null && liveBaseNorms.has(baseNorm)) return true;
+      if (bi.hit && (!baseNorm || matchesNorm(bi.norm))) return true;
+      if (anchor && liveAnchors != null && liveAnchors.has(anchor) && hasLiveBase()) return true;
+      if (!hasDupSuffix && baseNorm && liveBaseNorms != null && (liveBaseNorms.has(baseNorm) || (Boolean(baseMathNorm) && liveBaseNorms.has(baseMathNorm)))) return true;
       return false;
     }
     if (liveAnchors == null && liveBaseNorms == null) return true;

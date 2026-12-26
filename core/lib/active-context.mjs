@@ -39,6 +39,22 @@ export function inferContextDocKind(fp) {
   return '';
 }
 
+function sanitizeInlineMaths(rawList) {
+  if (!Array.isArray(rawList) || rawList.length === 0) return [];
+  const out = [];
+  for (const item of rawList) {
+    if (out.length >= 32) break;
+    if (!isPlainObj(item)) continue;
+    const idx = toContextInt(item.idx, 0, 1);
+    if (idx < 1) continue;
+    out.push({
+      idx,
+      latex: capContextStr(item.latex, 1024),
+    });
+  }
+  return out;
+}
+
 export function sanitizeContextBlock(rawBlock, { allowDraft = false } = {}) {
   if (!isPlainObj(rawBlock)) return null;
   const out = {
@@ -50,6 +66,10 @@ export function sanitizeContextBlock(rawBlock, { allowDraft = false } = {}) {
     endLine: toContextInt(rawBlock.endLine, 0, 0),
     raw: capContextStr(rawBlock.raw, 8000),
   };
+  const latex = capContextStr(rawBlock.latex, 4096);
+  if (latex) out.latex = latex;
+  const inlineMaths = sanitizeInlineMaths(rawBlock.inlineMaths);
+  if (inlineMaths.length > 0) out.inlineMaths = inlineMaths;
   if (allowDraft) out.draftText = capContextStr(rawBlock.draftText, 8000);
   return out;
 }

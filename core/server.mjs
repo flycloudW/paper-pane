@@ -27,7 +27,7 @@ import {
   appendProposalFeedback, cleanupStaleTagsForDocument, cleanupSupersededTags,
   cleanupTagAfterProposalRemoved, clearStaleProposals, collectLiveDocxSignatures,
   collectLiveTextBlockSignatures, getProposalById, listProposals, locateAndSpliceTextBlock,
-  markProposalStatus, readStagedImage, rejectProposal, submitProposal,
+  markProposalStatus, readStagedImage, rejectProposal, stripDisplayMathDelimiters, submitProposal,
 } from './lib/proposals.mjs';
 import { clearRuntimeInfo, writeRuntimeInfo } from './lib/runtime-registry.mjs';
 
@@ -72,6 +72,24 @@ function computeAssetsStamp(mdPath, mdText) {
     catch { parts.push(`${rel}:0:0`); }
   }
   return parts.length ? sha1Hex(parts.join('\n')).slice(0, 12) : 'none';
+}
+
+const FORBIDDEN_FALLBACK_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+export function sanitizeMathmlFallbacks(raw) {
+  const out = Object.create(null);
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+  const proto = Object.getPrototypeOf(raw);
+  if (proto !== Object.prototype && proto !== null) return out;
+  let count = 0;
+  for (const [k, v] of Object.entries(raw)) {
+    if (count >= 64) break;
+    if (typeof k !== 'string' || !k || FORBIDDEN_FALLBACK_KEYS.has(k) || k.length > 4096 || k.includes('\0')) continue;
+    if (typeof v !== 'string' || !v.trim() || v.length > 65536 || Buffer.byteLength(v, 'utf8') > 65536 || v.includes('\0')) continue;
+    out[k] = v;
+    count += 1;
+  }
+  return out;
 }
 
 export function parseCliArgs(argv = process.argv.slice(2)) {
@@ -250,7 +268,8 @@ export async function startServer(options = {}) {
     bridge.paths.bookmarksPath,
   );
 
-  async function applySingleProposal(proposalId, { overrideText } = {}) {
+  async function applySingleProposal(proposalId, { overrideText, mathmlFallbacks = {} } = {}) {
+    const cleanFallbacks = sanitizeMathmlFallbacks(mathmlFallbacks);
     const initialProp = getProposalById(bridge.paths.proposalsPath, proposalId);
     if (initialProp.status !== 'pending_review') {
       throw Object.assign(new Error(`该提案状态为 ${initialProp.status}，不可重复采纳`), { statusCode: 400 });
@@ -335,20 +354,49 @@ export async function startServer(options = {}) {
           occCounts.set(base, occ + 1);
           return occ > 0 ? `${base}#${occ}` : base;
         });
+        const isEditableTarget = (b) => Boolean(b && (b.editable !== false || (b.type === 'math' && b.mathEditable)));
+        const matchesDocxBase = (b, baseText) => {
+          if (!baseText) return true;
+          const baseNorm = normalizeBlockRaw(baseText);
+          if (!baseNorm) return true;
+          if (normalizeBlockRaw(b.raw || '') === baseNorm) return true;
+          if (b.type === 'math' && b.latex) {
+            const baseMathNorm = normalizeBlockRaw(stripDisplayMathDelimiters(baseText));
+            const blkMathNorm = normalizeBlockRaw(stripDisplayMathDelimiters(b.latex));
+            if (baseMathNorm && blkMathNorm && baseMathNorm === blkMathNorm) return true;
+          }
+          return false;
+        };
         let targetBlk = prop.bodyIndex >= 0 ? blks.find((b) => b.bodyIndex === prop.bodyIndex) : null;
-        if (targetBlk && prop.baseText && normalizeBlockRaw(targetBlk.raw) !== normalizeBlockRaw(prop.baseText)) {
+        if (targetBlk && prop.baseText && !matchesDocxBase(targetBlk, prop.baseText)) {
           targetBlk = null;
         }
         if (!targetBlk && prop.anchor) {
           const ai = blkAnchors.indexOf(prop.anchor);
           if (ai >= 0) targetBlk = blks[ai];
+          if (!targetBlk) {
+            const mathAnchorHits = blks.filter((b) => {
+              if (b.type !== 'math' || !b.mathEditable || !b.latex) return false;
+              const ml = stripDisplayMathDelimiters(b.latex);
+              if (!ml) return false;
+              return (
+                prop.anchor === computeBlockAnchor(ml, 0)
+                || prop.anchor === computeBlockAnchor(`$$${ml}$$`, 0)
+                || prop.anchor === computeBlockAnchor(`$$\n${ml}\n$$`, 0)
+                || prop.anchor === computeBlockAnchor(`\\[${ml}\\]`, 0)
+              );
+            });
+            if (mathAnchorHits.length === 1) targetBlk = mathAnchorHits[0];
+          }
+          if (targetBlk && prop.baseText && !matchesDocxBase(targetBlk, prop.baseText)) {
+            targetBlk = null;
+          }
         }
         if (!targetBlk && prop.baseText) {
-          const needle = normalizeBlockRaw(prop.baseText);
-          const hits = blks.filter((b) => b.editable !== false && normalizeBlockRaw(b.raw) === needle);
+          const hits = blks.filter((b) => isEditableTarget(b) && matchesDocxBase(b, prop.baseText));
           if (hits.length === 1) targetBlk = hits[0];
         }
-        if (!targetBlk || targetBlk.editable === false) {
+        if (!targetBlk || !isEditableTarget(targetBlk)) {
           throw Object.assign(new Error('Word 原段落已被手动修改、受保护只读或无法唯一定位，已中止采纳以防误覆盖'), { statusCode: 409, conflict: true });
         }
         const prevBuf = readFileSync(abs);
@@ -356,20 +404,50 @@ export async function startServer(options = {}) {
         history.createSnapshot(abs, {
           source: 'pre_ai', note: `采纳提案 ${prop.id}${hasOverride ? '（微调版）' : ''} 前自动备份`, rawBuffer: prevBuf, textMirror: parsed.plainText || '',
         });
-        const presets = bridge.listPresets();
-        const preset = presets.find((x) => x.id === bridge.loadState().lastPresetId) || presets[0];
-        const patched = await bridge.runPython('docx_bridge.py', ['patch', abs], JSON.stringify({
-          expectedHash: prevHash, op: 'update', bodyIndex: targetBlk.bodyIndex,
-          text: nextBodyText, role: prop.role || '', spec: prop.role ? preset : null, enforceSpec: Boolean(prop.role),
-        }));
+        let patched;
+        if (targetBlk.type === 'math' && targetBlk.mathEditable) {
+          const nextLatex = stripDisplayMathDelimiters(nextBodyText);
+          const trimmedNextBody = String(nextBodyText || '').trim();
+          const mathmlFallback = (
+            (Object.prototype.hasOwnProperty.call(cleanFallbacks, nextLatex) ? cleanFallbacks[nextLatex] : '')
+            || (Object.prototype.hasOwnProperty.call(cleanFallbacks, trimmedNextBody) ? cleanFallbacks[trimmedNextBody] : '')
+          );
+          patched = await bridge.runPython('docx_bridge.py', ['patch', abs], JSON.stringify({
+            expectedHash: prevHash,
+            op: 'update_math',
+            bodyIndex: targetBlk.bodyIndex,
+            latex: nextLatex,
+            ...(mathmlFallback ? { mathmlFallback } : {}),
+          }));
+        } else {
+          const presets = bridge.listPresets();
+          const preset = presets.find((x) => x.id === bridge.loadState().lastPresetId) || presets[0];
+          patched = await bridge.runPython('docx_bridge.py', ['patch', abs], JSON.stringify({
+            expectedHash: prevHash,
+            op: 'update',
+            bodyIndex: targetBlk.bodyIndex,
+            text: nextBodyText,
+            role: prop.role || '',
+            spec: prop.role ? preset : null,
+            enforceSpec: Boolean(prop.role),
+            compileLatexMath: true,
+            ...(Object.keys(cleanFallbacks).length ? { mathmlFallbacks: cleanFallbacks } : {}),
+          }));
+        }
         if (patched && patched.conflict) throw Object.assign(new Error(patched.error || '并发冲突'), { statusCode: 409, conflict: true });
         const nextBuf = readFileSync(abs);
         const nextHash = sha1Hex(nextBuf);
         history.onUserSave(abs, parsed.plainText || '', patched.plainText || '', nextHash, { prevBuffer: prevBuf, nextBuffer: nextBuf, source: 'ai_edit' });
-        if (prop.anchor) {
+        const targetIdx = blks.indexOf(targetBlk);
+        const anchorsToClear = [];
+        if (prop.anchor) anchorsToClear.push(prop.anchor);
+        if (targetIdx >= 0 && blkAnchors[targetIdx] && blkAnchors[targetIdx] !== prop.anchor) {
+          anchorsToClear.push(blkAnchors[targetIdx]);
+        }
+        for (const anc of anchorsToClear) {
           try {
             upsertBlockTag(bridge.paths.blockTagsPath, {
-              mdPath: abs, anchor: prop.anchor, status: 'none', note: '',
+              mdPath: abs, anchor: anc, status: 'none', note: '',
             });
           } catch {}
         }
@@ -792,14 +870,29 @@ export async function startServer(options = {}) {
         }
       }
       let cleanOmmlXml = '';
+      let cleanMathLatex = '';
+      let cleanMathmlFallback = '';
+      const cleanMathmlFallbacks = sanitizeMathmlFallbacks(body.mathmlFallbacks);
       if (body.op === 'update_math') {
-        if (typeof body.ommlXml !== 'string' || !body.ommlXml.trim()) {
-          return sendJson(res, 400, { ok: false, error: 'update_math 缺少有效的 ommlXml 字符串' });
+        if (typeof body.ommlXml === 'string' && body.ommlXml.trim()) {
+          if (Buffer.byteLength(body.ommlXml, 'utf8') > 65536) {
+            return sendJson(res, 400, { ok: false, error: 'ommlXml 超过 64KB 安全上限' });
+          }
+          cleanOmmlXml = body.ommlXml;
+        } else if (typeof body.latex === 'string' && body.latex.trim()) {
+          if (body.latex.includes('\0') || body.latex.length > 4096) {
+            return sendJson(res, 400, { ok: false, error: 'latex 长度必须在 1~4096 字符之间且不含空字节' });
+          }
+          cleanMathLatex = body.latex;
+          if (typeof body.mathmlFallback === 'string' && body.mathmlFallback.trim()) {
+            if (body.mathmlFallback.includes('\0') || Buffer.byteLength(body.mathmlFallback, 'utf8') > 65536) {
+              return sendJson(res, 400, { ok: false, error: 'mathmlFallback 超过 64KB 安全上限或含非法空字节' });
+            }
+            cleanMathmlFallback = body.mathmlFallback;
+          }
+        } else {
+          return sendJson(res, 400, { ok: false, error: 'update_math 缺少有效的 ommlXml 或 latex 字符串' });
         }
-        if (Buffer.byteLength(body.ommlXml, 'utf8') > 65536) {
-          return sendJson(res, 400, { ok: false, error: 'ommlXml 超过 64KB 安全上限' });
-        }
-        cleanOmmlXml = body.ommlXml;
       }
       let mergePayload = null;
       if (body.op === 'merge_paragraphs') {
@@ -865,7 +958,11 @@ export async function startServer(options = {}) {
           enforceSpec: Boolean(body.enforceSpec),
           forceUnlock: Boolean(body.forceUnlock),
           ...(cleanExtraOmmls && Object.keys(cleanExtraOmmls).length ? { extraOmmls: cleanExtraOmmls } : {}),
+          ...(body.compileLatexMath ? { compileLatexMath: true } : {}),
+          ...(Object.keys(cleanMathmlFallbacks).length ? { mathmlFallbacks: cleanMathmlFallbacks } : {}),
           ...(cleanOmmlXml ? { ommlXml: cleanOmmlXml } : {}),
+          ...(cleanMathLatex ? { latex: cleanMathLatex } : {}),
+          ...(cleanMathmlFallback ? { mathmlFallback: cleanMathmlFallback } : {}),
           ...(mergePayload || {}),
           ...(movePayload || {}),
         }));
@@ -1248,24 +1345,38 @@ export async function startServer(options = {}) {
     }
 
     if (method === 'POST' && p === '/api/proposals/accept') {
-      const body = await readJson(req);
+      const body = await readJson(req, 4 * 1024 * 1024);
+      const mathmlFallbacks = sanitizeMathmlFallbacks(body && body.mathmlFallbacks);
       const out = await applySingleProposal(body && body.id, {
         overrideText: body && Object.prototype.hasOwnProperty.call(body, 'overrideText') ? body.overrideText : undefined,
+        mathmlFallbacks,
       });
       return sendJson(res, 200, out);
     }
 
     if (method === 'POST' && p === '/api/proposals/accept-all') {
-      const body = await readJson(req);
+      const body = await readJson(req, 6 * 1024 * 1024);
       const abs = assertUserDocPath(body && body.path);
       const pending = listProposals(bridge.paths.proposalsPath, { filePath: abs, status: 'pending_review' }).items;
+      const sharedFallbacks = sanitizeMathmlFallbacks(body && body.mathmlFallbacks);
+      const rawById = body && body.mathmlFallbacksById;
+      const byIdMap = rawById && typeof rawById === 'object' && !Array.isArray(rawById)
+        && (Object.getPrototypeOf(rawById) === Object.prototype || Object.getPrototypeOf(rawById) === null)
+        ? rawById
+        : null;
       const applied = [];
       const conflicts = [];
       let latestDoc = null;
       let refreshedImage = false;
       for (const item of pending) {
         try {
-          const r = await applySingleProposal(item.id);
+          const perIdFallbacks = byIdMap && Object.prototype.hasOwnProperty.call(byIdMap, item.id)
+            ? sanitizeMathmlFallbacks(byIdMap[item.id])
+            : null;
+          const itemFallbacks = perIdFallbacks
+            ? Object.assign(Object.create(null), sharedFallbacks, perIdFallbacks)
+            : sharedFallbacks;
+          const r = await applySingleProposal(item.id, { mathmlFallbacks: itemFallbacks });
           if (r && r.refreshedImage) refreshedImage = true;
           if (r && r.content !== undefined) latestDoc = r;
           applied.push(item.id);

@@ -19,11 +19,11 @@ description: Turn Alma's built-in Browser side pane into PaperPane — a format-
    - `.md` / `.tex` 段落：原样传入 `base_text` 与 `proposed_text`（自动计算 `anchor`）；
    - `.docx` 段落：先调 `read_docx_blocks(file_path)` 取得 `body_index` 与 `base_text`，再提交 `proposed_text`；
    - 插图：传入 `rel_src` 与新图临时路径 `proposed_image_path`（绝不直接覆写原图）。
-2. **`.docx` 行内公式严禁重排 `⟦公式k⟧` 原始编号**：提交 `.docx` 含行内公式段落提案（或获直写授权改写）时，**必须严格沿用原段 `base_text` 中每个 `⟦公式k⟧` 的原始编号**（删减或调换语序时也只能引用原编号，严禁从 1 重新顺排导致公式错位）。
+2. **`.docx` 公式审阅提案与 `⟦公式k⟧` 编号严格保护**：提交 `.docx` 含行内公式段落提案（或获直写授权改写）时，**未改动的原公式必须严格沿用原段 `base_text` 中每个 `⟦公式k⟧` 的原始编号**（删减或调换语序时也绝不从 1 重新顺排）；**改动或新增的行内公式直接写为 `$...$`**；独立公式块（`type="math"`）直接提交修订后的 LaTeX / `$$...$$`，侧栏渲染可视化公式 Diff，采纳后自动原地编译为 Word 原生 `<m:oMath>`，无需重编 `.docx`。
 3. **原地审批落盘**：侧栏在目标段落下方直接浮出合并单卡红绿 Diff（或新旧图并排对比），由用户点击 `✓ 采纳修改` / `✕ 不修改` / `↩ 打回重改` 原子落盘并自动拍改前历史快照。
 4. **外部重编/整段替换的例外与失效锚点清理**：仅当用户明确要求「直接写文件 / 整节起草 / 全篇重编」或涉及增删独立公式表/大幅结构重构时，才允许直接编辑或重编原文件；大幅改动前必须先调用 `create_snapshot(file_path, source="pre_ai", note="...")` 留档。**重编或整段替换后必须立即调用 MCP `clear_stale_proposals(file_path)`（或单条 `dismiss_proposal(proposal_id)`）**，通知运行中的侧栏同步清理失效的 `pending_review` 提案及孤儿 `review` 标签（也支持用户在侧栏审阅浮层点击 `🧹 清理失效锚点` 一键清理），根治「未找到锚点，原文可能已被编辑」与磁盘/内存不同步问题。
 
 ## 3. 多处标注并发改稿、原生 `.docx` 操作与 17 个 MCP 工具
 - **批量读取待改队列**：调用 `list_revision_queue(file_path?)` 读取全部待改段落（`B1...`）、待改插图（`F1...`）及上一轮退回意见，按条提交 `submit_revision_proposal`（`list_proposals` 查反馈、`reply_proposal_feedback(proposal_id, message)` 补充澄清），供用户在右侧极简审阅刻度条逐条验收；失效提案调用 `dismiss_proposal(proposal_id)` 或 `clear_stale_proposals(file_path)` 清理。
-- **原生 Word（`.docx`）无损改写**：仅获明确直写授权时使用 `read_docx_blocks` → `patch_docx_block`（自动保留页眉页脚、自动目录、书签与原生 OMML 公式，且严禁重排 `⟦公式k⟧` 原始编号；支持按模板 `enforce_spec` 与 `apply_format_spec_to_docx`）。
+- **原生 Word（`.docx`）无损改写**：仅获明确直写授权时使用 `read_docx_blocks`（返回紧凑 `inlineMaths` 与独立公式 `latex`）→ `patch_docx_block`（支持 `op="update"|"update_math"|"insert_after"|"delete"`，自动保留页眉页脚、自动目录、书签与原生 OMML 公式，未改动 `⟦公式k⟧` 严禁重排，`$...$` / `$$...$$` 自动编译为原生 `<m:oMath>`；支持按模板 `enforce_spec` 与 `apply_format_spec_to_docx`）。
 - **版本时光机与标注管理（共 17 个 MCP 工具）**：覆盖 `open_in_preview`、`list_figure_tags`、`update_figure_tag`、`list_block_tags`、`update_block_tag`、`create_snapshot`、`list_history`、`read_docx_blocks`、`patch_docx_block`、`apply_format_spec_to_docx`、`list_revision_queue`、`submit_revision_proposal`、`list_proposals`、`reply_proposal_feedback`、`dismiss_proposal`、`clear_stale_proposals`、`get_active_context`（实时读取用户当前打开论文、划选正文及精确块定位）。

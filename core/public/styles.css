@@ -725,6 +725,8 @@ body.vscode-high-contrast .ext-badge-docx { background: rgba(52, 211, 153, 0.14)
 .paper-block.paper-editable { cursor: text; }
 .paper-block:hover,
 .paper-block.paper-editable:hover { background: rgba(79, 70, 229, 0.04); border-color: rgba(79, 70, 229, 0.22); }
+.paper-block:hover,
+.paper-block:focus-within { z-index: 5; }
 .paper-block.docx-soft-locked {
   cursor: text; border-left: 2px dashed rgba(180, 105, 14, 0.50); padding-left: 8px;
 }
@@ -761,27 +763,37 @@ body.vscode-high-contrast .ext-badge-docx { background: rgba(52, 211, 153, 0.14)
   100% { background: transparent; border-color: transparent; }
 }
 .block-hover-tag {
-  position: absolute; top: 2px; right: 6px; z-index: 4;
-  display: inline-flex; align-items: center; gap: 4px;
-  padding: 2px 4px 2px 8px; border-radius: 6px;
+  position: absolute; left: calc(100% + 4px); right: auto; top: 1px; z-index: 6;
+  display: inline-flex; align-items: center; gap: 2px;
+  padding: 2px; border-radius: 6px;
   background: rgba(255, 255, 255, 0.96); color: #52525b;
   border: 1px solid #d4d4d8;
   box-shadow: 0 2px 8px rgba(16, 24, 40, 0.08);
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei UI", sans-serif;
-  font-size: 10.5px; font-weight: 500; line-height: 1.4; white-space: nowrap;
+  font-size: 11px; line-height: 1; white-space: nowrap;
+  user-select: none; -webkit-user-select: none;
   opacity: 0; pointer-events: none; transition: opacity .12s ease;
+}
+.block-hover-tag::before {
+  content: ""; position: absolute; left: -10px; top: -2px; bottom: -2px; width: 12px;
 }
 .paper-block:hover > .block-hover-tag,
 .paper-block:focus-within > .block-hover-tag { opacity: 1; pointer-events: auto; }
 .paper-block.editing > .block-hover-tag { display: none; }
+.paper-sheet.is-text-selecting .block-hover-tag { opacity: 0 !important; pointer-events: none !important; }
+.blk-lock-ind {
+  min-width: 18px; height: 20px; padding: 0 2px;
+  display: inline-flex; align-items: center; justify-content: center;
+  font-size: 11px; line-height: 1; cursor: default;
+}
 .blk-tag-btn,
 .blk-bm-btn,
 .blk-copy-math-btn {
-  height: 19px; padding: 0 6px; margin: 0; border-radius: 4px;
+  min-width: 20px; height: 20px; padding: 0 4px; margin: 0; border-radius: 4px;
   border: 1px solid rgba(24, 24, 27, 0.14);
   background: rgba(255, 255, 255, 0.78); color: #3f3f46;
-  font-family: inherit; font-size: 10.5px; font-weight: 500; line-height: 1;
-  display: inline-flex; align-items: center; gap: 3px; white-space: nowrap;
+  font-family: inherit; font-size: 11px; font-weight: 500; line-height: 1;
+  display: inline-flex; align-items: center; justify-content: center; white-space: nowrap;
   cursor: pointer;
   transition: background .12s ease, border-color .12s ease, color .12s ease;
 }
@@ -791,6 +803,41 @@ body.vscode-high-contrast .ext-badge-docx { background: rgba(52, 211, 153, 0.14)
   background: var(--wp-accent-soft);
   border-color: var(--wp-accent-border);
   color: var(--wp-accent);
+}
+.blk-tag-btn.is-tagged {
+  background: rgba(79, 70, 229, 0.10);
+  border-color: rgba(79, 70, 229, 0.34);
+  color: var(--wp-accent);
+}
+.blk-tag-btn.is-tagged:hover {
+  background: rgba(79, 70, 229, 0.16);
+  border-color: var(--wp-accent);
+  color: var(--wp-accent-hover);
+}
+.paper-block.blk-has-todo .blk-tag-btn.is-tagged {
+  background: rgba(217, 45, 32, 0.10);
+  border-color: rgba(217, 45, 32, 0.36);
+  color: #b42318;
+}
+.paper-page.is-narrow-right-margin .block-hover-tag,
+.paper-page.is-compact-right-margin .paper-type-math > .block-hover-tag,
+.paper-page.is-compact-right-margin .paper-block.docx-hard-locked > .block-hover-tag,
+.paper-page.is-compact-right-margin .paper-block.docx-soft-locked > .block-hover-tag {
+  left: auto; right: 2px; top: auto; bottom: calc(100% + 2px);
+}
+.paper-page.is-narrow-right-margin .block-hover-tag::before,
+.paper-page.is-compact-right-margin .paper-type-math > .block-hover-tag::before,
+.paper-page.is-compact-right-margin .paper-block.docx-hard-locked > .block-hover-tag::before,
+.paper-page.is-compact-right-margin .paper-block.docx-soft-locked > .block-hover-tag::before {
+  left: -4px; right: -4px; top: 100%; bottom: auto; width: auto; height: 8px;
+}
+@media (max-width: 480px) {
+  .block-hover-tag {
+    left: auto; right: 2px; top: auto; bottom: calc(100% + 2px);
+  }
+  .block-hover-tag::before {
+    left: -4px; right: -4px; top: 100%; bottom: auto; width: auto; height: 8px;
+  }
 }
 .blk-tag-btn:focus-visible,
 .blk-bm-btn:focus-visible,
@@ -974,8 +1021,16 @@ body.vscode-high-contrast .ext-badge-docx { background: rgba(52, 211, 153, 0.14)
 }
 .paper-table thead th {
   border-bottom: 1px solid #111; padding: 6px 8px; font-weight: 700; background: transparent;
+  vertical-align: middle; overflow: visible;
 }
-.paper-table tbody td { padding: 5px 8px; border: none; vertical-align: middle; }
+.paper-table tbody td { padding: 5px 8px; border: none; vertical-align: middle; overflow: visible; }
+.paper-table .paper-math-inline {
+  display: inline-block; vertical-align: middle; line-height: 1.3; margin: 0 1px;
+}
+.paper-table math {
+  font-family: "Cambria Math", "STIX Two Math", "STIXTwoMath-Regular", "Latin Modern Math", "Apple Symbols", "Times New Roman", serif;
+  font-size: 0.98em; line-height: 1.3; color: inherit; vertical-align: middle;
+}
 
 .paper-list { margin: 4px 0 8px; padding-left: 2em; }
 .paper-list li { margin: 2px 0; text-align: justify; }
@@ -1495,6 +1550,107 @@ body.vscode-high-contrast .hist-tag-manual { background: rgba(52, 211, 153, 0.14
 .prop-chip {
   padding: 1px 7px; border-radius: 99px; font-size: 10.5px; font-weight: 700;
   background: rgba(79, 70, 229, 0.10); color: #4338ca;
+}
+.prop-chip-formula {
+  background: var(--pp-formula-chip-bg, rgba(14, 116, 144, 0.10));
+  color: var(--pp-formula-chip-fg, #0e7490);
+  border: 1px solid var(--pp-formula-chip-bd, rgba(14, 116, 144, 0.24));
+  font-weight: 600;
+}
+.prop-math-diff-stack {
+  display: flex; flex-direction: column; gap: 6px;
+}
+.prop-math-diff-old,
+.prop-math-diff-new {
+  padding: 7px 10px; border-radius: 6px; overflow-x: auto; overflow-y: hidden;
+}
+.prop-math-diff-old {
+  border: 1px solid var(--pp-math-old-bd, rgba(217, 45, 32, 0.26));
+  border-left: 3px solid var(--pp-math-old-accent, #d92d20);
+  background: var(--pp-math-old-bg, #fef2f2);
+  color: var(--pp-math-old-fg, #7a271a);
+}
+.prop-math-diff-new {
+  border: 1px solid var(--pp-math-new-bd, rgba(22, 121, 79, 0.26));
+  border-left: 3px solid var(--pp-math-new-accent, #16794f);
+  background: var(--pp-math-new-bg, #ecfdf3);
+  color: var(--pp-math-new-fg, #14532d);
+}
+.prop-math-diff-label {
+  display: inline-block; margin-bottom: 4px; padding: 1px 6px; border-radius: 4px;
+  font-size: 10px; font-weight: 700; line-height: 1.4;
+}
+.prop-math-diff-old .prop-math-diff-label {
+  background: var(--pp-math-old-tag-bg, rgba(217, 45, 32, 0.12));
+  color: var(--pp-math-old-tag-fg, #b42318);
+}
+.prop-math-diff-new .prop-math-diff-label {
+  background: var(--pp-math-new-tag-bg, rgba(22, 121, 79, 0.12));
+  color: var(--pp-math-new-tag-fg, #166534);
+}
+.prop-math-diff-body {
+  text-align: center; overflow-x: auto; overflow-y: hidden; padding: 2px 0;
+}
+.prop-math-diff-body math,
+.prop-math-diff-body .paper-math-core math {
+  display: inline-block !important; width: auto !important;
+  font-family: "Cambria Math", "STIX Two Math", "STIXTwoMath-Regular", "Latin Modern Math", "Times New Roman", serif;
+  font-size: 1.04em; color: inherit;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --pp-formula-chip-bg: rgba(56, 189, 248, 0.15);
+    --pp-formula-chip-fg: #7dd3fc;
+    --pp-formula-chip-bd: rgba(56, 189, 248, 0.34);
+    --pp-math-old-bg: rgba(248, 113, 113, 0.12);
+    --pp-math-old-bd: rgba(248, 113, 113, 0.32);
+    --pp-math-old-accent: #f87171;
+    --pp-math-old-fg: #fecaca;
+    --pp-math-old-tag-bg: rgba(248, 113, 113, 0.18);
+    --pp-math-old-tag-fg: #fca5a5;
+    --pp-math-new-bg: rgba(52, 211, 153, 0.12);
+    --pp-math-new-bd: rgba(52, 211, 153, 0.32);
+    --pp-math-new-accent: #34d399;
+    --pp-math-new-fg: #bbf7d0;
+    --pp-math-new-tag-bg: rgba(52, 211, 153, 0.18);
+    --pp-math-new-tag-fg: #6ee7b7;
+  }
+}
+:root[data-theme="dark"],
+body.vscode-dark,
+body.vscode-high-contrast {
+  --pp-formula-chip-bg: rgba(56, 189, 248, 0.15);
+  --pp-formula-chip-fg: #7dd3fc;
+  --pp-formula-chip-bd: rgba(56, 189, 248, 0.34);
+  --pp-math-old-bg: rgba(248, 113, 113, 0.12);
+  --pp-math-old-bd: rgba(248, 113, 113, 0.32);
+  --pp-math-old-accent: #f87171;
+  --pp-math-old-fg: #fecaca;
+  --pp-math-old-tag-bg: rgba(248, 113, 113, 0.18);
+  --pp-math-old-tag-fg: #fca5a5;
+  --pp-math-new-bg: rgba(52, 211, 153, 0.12);
+  --pp-math-new-bd: rgba(52, 211, 153, 0.32);
+  --pp-math-new-accent: #34d399;
+  --pp-math-new-fg: #bbf7d0;
+  --pp-math-new-tag-bg: rgba(52, 211, 153, 0.18);
+  --pp-math-new-tag-fg: #6ee7b7;
+}
+.paper-page {
+  --pp-formula-chip-bg: rgba(14, 116, 144, 0.10);
+  --pp-formula-chip-fg: #0e7490;
+  --pp-formula-chip-bd: rgba(14, 116, 144, 0.24);
+  --pp-math-old-bg: #fef2f2;
+  --pp-math-old-bd: rgba(217, 45, 32, 0.26);
+  --pp-math-old-accent: #d92d20;
+  --pp-math-old-fg: #7a271a;
+  --pp-math-old-tag-bg: rgba(217, 45, 32, 0.12);
+  --pp-math-old-tag-fg: #b42318;
+  --pp-math-new-bg: #ecfdf3;
+  --pp-math-new-bd: rgba(22, 121, 79, 0.26);
+  --pp-math-new-accent: #16794f;
+  --pp-math-new-fg: #14532d;
+  --pp-math-new-tag-bg: rgba(22, 121, 79, 0.12);
+  --pp-math-new-tag-fg: #166534;
 }
 .prop-card-stepper { display: inline-flex; align-items: center; gap: 3px; flex-shrink: 0; }
 .prop-step-count {
@@ -2319,7 +2475,7 @@ html.pp-lb-open { overflow: hidden; }
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   font-size: 12px; font-weight: 700; line-height: 1; letter-spacing: -1px;
   display: inline-flex; align-items: center; justify-content: center;
-  opacity: 0; cursor: grab; z-index: 4; touch-action: none; user-select: none;
+  opacity: 0; cursor: grab; z-index: 4; touch-action: none; user-select: none; -webkit-user-select: none;
   transition: opacity .12s ease, background .12s ease, color .12s ease;
 }
 .paper-block:hover > .blk-drag-handle,

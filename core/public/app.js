@@ -3198,6 +3198,39 @@
     return job;
   }
 
+  function buildDocxMathmlFallbacks(text, { isMathBlock = false } = {}) {
+    const src = String(text || '');
+    if (!src || !window.temml || typeof window.temml.renderToString !== 'function') return null;
+    const extractor = window.PaperBlocks && typeof window.PaperBlocks.extractInlineLatexExpressions === 'function'
+      ? window.PaperBlocks.extractInlineLatexExpressions
+      : null;
+    if (!extractor) return null;
+    const exprs = extractor(src, { isDisplayMathBlock: Boolean(isMathBlock) });
+    if (!Array.isArray(exprs) || !exprs.length) return null;
+    const map = Object.create(null);
+    for (const latex of exprs) {
+      if (!latex || Object.prototype.hasOwnProperty.call(map, latex)) continue;
+      try {
+        const xml = window.temml.renderToString(latex, {
+          displayMode: Boolean(isMathBlock),
+          xml: true,
+          throwOnError: true,
+          trust: false,
+        });
+        if (typeof xml === 'string' && xml.includes('<math')) map[latex] = xml;
+      } catch {}
+    }
+    return Object.keys(map).length ? map : null;
+  }
+
+  function isDocxMathProposalTarget(prop) {
+    if (!prop || prop.targetKind === 'figure') return false;
+    const targetBlk = (paperEditor && typeof paperEditor.getProposalTargetBlock === 'function')
+      ? paperEditor.getProposalTargetBlock(prop)
+      : null;
+    return Boolean((targetBlk && targetBlk.type === 'math') || prop.blockType === 'math');
+  }
+
   async function acceptProposal(prop, overrideText) {
     if (!prop || !prop.id) return;
     const hasOverride = typeof overrideText === 'string';
@@ -3215,6 +3248,11 @@
         }
         if (mySeq !== fileSessionSeq || !isSameFilePath(targetPath, state.filePath)) return;
         const payload = hasOverride ? { id: prop.id, overrideText } : { id: prop.id };
+        if (state.docKind === 'docx' && prop.targetKind !== 'figure') {
+          const effText = hasOverride ? overrideText : (prop.proposedText || '');
+          const mathmlFallbacks = buildDocxMathmlFallbacks(effText, { isMathBlock: isDocxMathProposalTarget(prop) });
+          if (mathmlFallbacks) payload.mathmlFallbacks = mathmlFallbacks;
+        }
         const res = await api('/api/proposals/accept', { method: 'POST', body: payload });
         if (mySeq !== fileSessionSeq || !isSameFilePath(targetPath, state.filePath)) return;
         applyAcceptedDocumentResult(res, Boolean(res && res.refreshedImage));
@@ -3244,7 +3282,17 @@
           }
         }
         if (mySeq !== fileSessionSeq || !isSameFilePath(targetPath, state.filePath)) return;
-        const res = await api('/api/proposals/accept-all', { method: 'POST', body: { path: targetPath } });
+        const body = { path: targetPath };
+        if (state.docKind === 'docx') {
+          const pendingDocx = (state.proposals || []).filter((p) => p && p.status === 'pending_review' && p.targetKind !== 'figure');
+          const byId = {};
+          for (const p of pendingDocx) {
+            const fb = buildDocxMathmlFallbacks(p.proposedText || '', { isMathBlock: isDocxMathProposalTarget(p) });
+            if (fb) byId[p.id] = fb;
+          }
+          if (Object.keys(byId).length) body.mathmlFallbacksById = byId;
+        }
+        const res = await api('/api/proposals/accept-all', { method: 'POST', body });
         if (mySeq !== fileSessionSeq || !isSameFilePath(targetPath, state.filePath)) return;
         if (res.tagsStamp) state.tagsStamp = res.tagsStamp;
         applyAcceptedDocumentResult(res.latestDoc || res.latest, Boolean(res.refreshedImage));
