@@ -845,7 +845,9 @@ async function findFreePreferredPort() {
   return 0;
 }
 
-async function ensureLocalPreviewInstance(filePath = '') {
+let ensuringPreviewPromise = null;
+
+async function ensureLocalPreviewInstance(filePath = '', { waitForRestartMs = 0 } = {}) {
   const paths = getDataPaths();
   let abs = '';
   if (filePath) {
@@ -854,22 +856,44 @@ async function ensureLocalPreviewInstance(filePath = '') {
   }
   const codexPred = (info) => isCodexLoopbackUrl(info && (info.url || `http://${info.host || '127.0.0.1'}:${info.port}`));
   let inst = await findActiveInstance(paths.runtimePath, 2500, codexPred);
-  if (!inst) {
-    const port = await findFreePreferredPort();
-    const tok = randomBytes(12).toString('hex');
-    const childArgs = [
-      CORE_SERVER_ENTRY, '--host', '127.0.0.1', '--port', String(port),
-      '--mode', 'standalone', '--token', tok, '--data-dir', paths.dataDir,
-    ];
-    const child = spawn(process.execPath, childArgs, { detached: true, stdio: 'ignore', windowsHide: true });
-    child.unref();
-    for (let i = 0; i < 60; i++) {
+  if (!inst && waitForRestartMs > 0 && !ensuringPreviewPromise) {
+    const deadline = Date.now() + waitForRestartMs;
+    while (!inst && !ensuringPreviewPromise && Date.now() < deadline) {
       await new Promise((r) => setTimeout(r, 150));
-      const cand = await findActiveInstance(paths.runtimePath, 600, port === 0 ? null : codexPred);
-      if (cand) { inst = cand; break; }
+      inst = await findActiveInstance(paths.runtimePath, 500, codexPred);
     }
   }
-  if (!inst) throw new Error('本地 PaperPane 服务启动超时（请检查 Node.js 与端口权限）');
+  if (!inst) {
+    if (!ensuringPreviewPromise) {
+      ensuringPreviewPromise = (async () => {
+        const existing = await findActiveInstance(paths.runtimePath, 600, codexPred);
+        if (existing) return existing;
+        const port = await findFreePreferredPort();
+        const tok = randomBytes(12).toString('hex');
+        const childArgs = [
+          CORE_SERVER_ENTRY, '--host', '127.0.0.1', '--port', String(port),
+          '--mode', 'standalone', '--token', tok, '--data-dir', paths.dataDir,
+        ];
+        const child = spawn(process.execPath, childArgs, { detached: true, stdio: 'ignore', windowsHide: true });
+        child.unref();
+        for (let i = 0; i < 60; i++) {
+          await new Promise((r) => setTimeout(r, 150));
+          const cand = await findActiveInstance(paths.runtimePath, 600, port === 0 ? null : codexPred);
+          if (cand) return cand;
+        }
+        return null;
+      })().finally(() => {
+        ensuringPreviewPromise = null;
+      });
+    }
+    inst = await ensuringPreviewPromise;
+  }
+  if (!inst) {
+    throw Object.assign(
+      new Error('本地 PaperPane 服务启动超时（请检查 Node.js 与端口权限）'),
+      { isStartupTimeout: true },
+    );
+  }
   const openUrl = new URL('/', inst.baseUrl);
   if (inst.token) openUrl.searchParams.set('token', inst.token);
   openUrl.searchParams.set('host', 'codex-app');
@@ -941,7 +965,7 @@ async function handleCodexRpcFetch(args = {}) {
     : (body !== undefined ? 'application/json' : '');
 
   const doOnce = async () => {
-    const sess = await ensureLocalPreviewInstance('');
+    const sess = await ensureLocalPreviewInstance('', { waitForRestartMs: 1200 });
     const headers = {};
     if (sess.token) headers['X-Sidecar-Token'] = sess.token;
     if (contentType && body !== undefined) headers['Content-Type'] = contentType;
@@ -972,11 +996,28 @@ async function handleCodexRpcFetch(args = {}) {
     }
   };
 
-  try {
-    return await doOnce();
-  } catch (err) {
-    if (err && err.name === 'AbortError') throw new Error('本地 PaperPane API 请求超时');
-    return await doOnce();
+  const isSafePost = method === 'GET' || /^\/api\/(?:file\/save|file\/resolve|docx\/patch|docx\/latex-to-omml)(?:$|\?)/.test(safePath);
+  const isConnRefused = (err) => {
+    if (!err) return false;
+    if (err.code === 'ECONNREFUSED') return true;
+    if (err.cause && err.cause.code === 'ECONNREFUSED') return true;
+    if (err.cause && Array.isArray(err.cause.errors) && err.cause.errors.length > 0
+      && err.cause.errors.every((e) => e && e.code === 'ECONNREFUSED')) return true;
+    return /ECONNREFUSED/i.test(String(err.message || ''))
+      || /ECONNREFUSED/i.test(String((err.cause && err.cause.message) || ''));
+  };
+
+  const retryDelays = [350, 650];
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await doOnce();
+    } catch (err) {
+      if (err && err.name === 'AbortError') throw new Error('本地 PaperPane API 请求超时');
+      if (err && err.isStartupTimeout) throw err;
+      if (!isSafePost && !isConnRefused(err)) throw err;
+      if (attempt >= retryDelays.length) throw err;
+      await new Promise((r) => setTimeout(r, retryDelays[attempt]));
+    }
   }
 }
 

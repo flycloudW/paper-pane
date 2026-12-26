@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -1825,7 +1825,7 @@ async function testCodexMcpAppsAndPluginBundle(root) {
       }) + '\n',
       JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list' }) + '\n',
       JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'resources/list' }) + '\n',
-      JSON.stringify({ jsonrpc: '2.0', id: 4, method: 'resources/read', params: { uri: 'ui://paper-pane/file-v3' } }) + '\n',
+      JSON.stringify({ jsonrpc: '2.0', id: 4, method: 'resources/read', params: { uri: 'ui://paper-pane/file-v4' } }) + '\n',
       JSON.stringify({
         jsonrpc: '2.0', id: 5, method: 'tools/call',
         params: {
@@ -1865,20 +1865,22 @@ async function testCodexMcpAppsAndPluginBundle(root) {
       }) + '\n',
       JSON.stringify({ jsonrpc: '2.0', id: 10, method: 'resources/read', params: { uri: 'ui://paper-pane/file-v2' } }) + '\n',
       JSON.stringify({ jsonrpc: '2.0', id: 11, method: 'resources/read', params: { uri: 'ui://paper-pane/thread-v1' } }) + '\n',
+      JSON.stringify({ jsonrpc: '2.0', id: 12, method: 'resources/read', params: { uri: 'ui://paper-pane/global-v3' } }) + '\n',
     ], { MD_WORD_PREVIEW_PORT: String(srv.port) });
     assert.equal(rpcOut.code, 0, rpcOut.stderr);
     const msgs = rpcOut.stdout.trim().split(/\r?\n/).map((l) => JSON.parse(l));
     const initRes = msgs.find((m) => m.id === 1).result;
     assert.ok(initRes.capabilities.extensions && initRes.capabilities.extensions['io.modelcontextprotocol/ui'], 'Must advertise MCP UI extension');
-    assert.equal(initRes.serverInfo.version, '2.4.2', 'MCP serverInfo.version must be 2.4.2');
+    assert.equal(initRes.serverInfo.version, '2.4.3', 'MCP serverInfo.version must be 2.4.3');
 
     const { UI_SURFACES, resolveSurfaceByUri } = await import('../mcp/codex-app-shell.mjs');
     assert.deepEqual(UI_SURFACES, {
-      file: 'ui://paper-pane/file-v3',
-      thread: 'ui://paper-pane/thread-v3',
-      global: 'ui://paper-pane/global-v3',
+      file: 'ui://paper-pane/file-v4',
+      thread: 'ui://paper-pane/thread-v4',
+      global: 'ui://paper-pane/global-v4',
     });
     for (const s of ['file', 'thread', 'global']) {
+      assert.equal(resolveSurfaceByUri(`ui://paper-pane/${s}-v4`), s);
       assert.equal(resolveSurfaceByUri(`ui://paper-pane/${s}-v3`), s);
       assert.equal(resolveSurfaceByUri(`ui://paper-pane/${s}-v2`), s);
       assert.equal(resolveSurfaceByUri(`ui://paper-pane/${s}-v1`), s);
@@ -1889,7 +1891,7 @@ async function testCodexMcpAppsAndPluginBundle(root) {
     assert.equal(tools.length, 21, `Expected 21 tools in MCP Apps mode, got ${tools.length}`);
     const openFileTool = tools.find((t) => t.name === 'paperpane_open_file');
     assert.deepEqual(openFileTool._meta['openai/ui'].entrypoints[0].extensions, ['.docx', '.md', '.tex']);
-    assert.equal(openFileTool._meta.ui.resourceUri, 'ui://paper-pane/file-v3');
+    assert.equal(openFileTool._meta.ui.resourceUri, 'ui://paper-pane/file-v4');
     const threadTool = tools.find((t) => t.name === 'paperpane_thread_editor');
     assert.ok(threadTool.inputSchema.properties.file_path, 'paperpane_thread_editor must declare optional file_path');
     const rpcTool = tools.find((t) => t.name === 'paperpane_rpc_fetch');
@@ -1898,9 +1900,9 @@ async function testCodexMcpAppsAndPluginBundle(root) {
     const resources = msgs.find((m) => m.id === 3).result.resources;
     assert.equal(resources.length, 3, `Expected 3 UI resources, got ${resources.length}`);
     assert.deepEqual(resources.map((r) => r.uri), [
-      'ui://paper-pane/file-v3',
-      'ui://paper-pane/thread-v3',
-      'ui://paper-pane/global-v3',
+      'ui://paper-pane/file-v4',
+      'ui://paper-pane/thread-v4',
+      'ui://paper-pane/global-v4',
     ]);
 
     const readRes = msgs.find((m) => m.id === 4).result.contents[0];
@@ -1918,16 +1920,19 @@ async function testCodexMcpAppsAndPluginBundle(root) {
     assert.ok(scriptBlocks.length >= 10, `Expected >=10 inlined scripts, got ${scriptBlocks.length}`);
     new Function(scriptBlocks[0][1]);
     assert.ok(scriptBlocks[0][1].includes('paperpane_rpc_fetch') && scriptBlocks[0][1].includes('/[\\\\/]/'));
-    assert.ok(scriptBlocks[0][1].includes("version: '2.4.2'"), 'Codex MCP App ui/initialize appInfo.version must be 2.4.2');
+    assert.ok(scriptBlocks[0][1].includes("version: '2.4.3'"), 'Codex MCP App ui/initialize appInfo.version must be 2.4.3');
     assert.deepEqual(readRes._meta.ui.csp.frameDomains, [], 'Single-file MCP App needs no frameDomains');
     assert.deepEqual(readRes._meta.ui.csp.connectDomains, [], 'Single-file MCP App needs no connectDomains');
 
     const readV2 = msgs.find((m) => m.id === 10).result.contents[0];
     const readV1 = msgs.find((m) => m.id === 11).result.contents[0];
+    const readV3 = msgs.find((m) => m.id === 12).result.contents[0];
     assert.equal(readV2.uri, 'ui://paper-pane/file-v2');
     assert.equal(readV2.mimeType, 'text/html;profile=mcp-app');
     assert.equal(readV1.uri, 'ui://paper-pane/thread-v1');
     assert.equal(readV1.mimeType, 'text/html;profile=mcp-app');
+    assert.equal(readV3.uri, 'ui://paper-pane/global-v3');
+    assert.equal(readV3.mimeType, 'text/html;profile=mcp-app');
 
     const openCall = msgs.find((m) => m.id === 5).result;
     assert.equal(openCall.isError, false, JSON.stringify(openCall));
@@ -2223,13 +2228,61 @@ async function testCodexMcpAppsAndPluginBundle(root) {
     const mktJson = JSON.parse(readFileSync(join(stageDir, '.agents', 'plugins', 'marketplace.json'), 'utf8'));
     assert.equal(mktJson.plugins[0].name, 'paper-pane');
     const stagedPlugin = JSON.parse(readFileSync(join(stageDir, 'plugins', 'paper-pane', '.codex-plugin', 'plugin.json'), 'utf8'));
-    assert.equal(stagedPlugin.version, '2.4.2');
+    assert.equal(stagedPlugin.version, '2.4.3');
     const stagedMcp = JSON.parse(readFileSync(join(stageDir, 'plugins', 'paper-pane', '.mcp.json'), 'utf8'));
     assert.equal(stagedMcp.mcpServers['paper-pane'].env.MD_WORD_PREVIEW_MCP_APPS, '1');
-    assert.ok(existsSync(join(stageDir, 'plugins', 'paper-pane', 'mcp', 'codex-app-shell.mjs')));
-    assert.ok(existsSync(join(stageDir, 'plugins', 'paper-pane', 'skills', 'paper-pane', 'SKILL.md')));
-    assert.ok(existsSync(join(stageDir, 'plugins', 'paper-pane', 'core', 'public', 'wysiwyg-block.js')));
-    assert.ok(existsSync(join(stageDir, 'plugins', 'paper-pane', 'adapters', 'cli-app', 'index.mjs')));
+    const stagedRoot = join(stageDir, 'plugins', 'paper-pane');
+    assert.ok(existsSync(join(stagedRoot, 'mcp', 'codex-app-shell.mjs')));
+    assert.ok(existsSync(join(stagedRoot, 'mcp', 'runtime.mjs')));
+    assert.ok(existsSync(join(stagedRoot, 'mcp', 'worker.mjs')));
+    assert.ok(existsSync(join(stagedRoot, 'core', 'lib', 'hot-reload.mjs')));
+    assert.ok(existsSync(join(stagedRoot, 'core', 'public', 'image-lightbox.js')));
+    assert.ok(existsSync(join(stagedRoot, 'skills', 'paper-pane', 'SKILL.md')));
+    assert.ok(existsSync(join(stagedRoot, 'core', 'public', 'wysiwyg-block.js')));
+    assert.ok(existsSync(join(stagedRoot, 'adapters', 'cli-app', 'index.mjs')));
+
+    // Second --apply into same staging dir must sync incrementally (preserve unchanged mtimes & prune stale files)
+    const stagedRuntime = join(stagedRoot, 'mcp', 'runtime.mjs');
+    const stagedMcpJson = join(stagedRoot, '.mcp.json');
+    const pastTime = new Date(Date.now() - 10000);
+    utimesSync(stagedRuntime, pastTime, pastTime);
+    utimesSync(stagedMcpJson, pastTime, pastTime);
+    const runtimeMtimeBefore = statSync(stagedRuntime).mtimeMs;
+    const mcpJsonMtimeBefore = statSync(stagedMcpJson).mtimeMs;
+    const staleProbe = join(stagedRoot, 'mcp', '__stale_incremental_probe__.mjs');
+    writeFileSync(staleProbe, '// stale\n', 'utf8');
+    const st2 = spawnSync(process.execPath, [syncBin, '--apply', '--no-cli', '--marketplace-dir', stageDir], { encoding: 'utf8' });
+    assert.equal(st2.status, 0, st2.stderr || st2.stdout);
+    assert.equal(statSync(stagedRuntime).mtimeMs, runtimeMtimeBefore, 'Incremental sync must preserve mtime of unchanged runtime.mjs');
+    assert.equal(statSync(stagedMcpJson).mtimeMs, mcpJsonMtimeBefore, 'Incremental sync must preserve mtime of unchanged .mcp.json');
+    assert.ok(!existsSync(staleProbe), 'Incremental sync must prune stale extra files');
+
+    // Symlink/junction safety: pruning a symlink inside pluginDir must unlink it without touching external target
+    const canaryDir = join(root, 'codex_symlink_canary');
+    const canaryFile = join(canaryDir, 'precious.txt');
+    mkdirSync(canaryDir, { recursive: true });
+    writeFileSync(canaryFile, 'CANARY_DO_NOT_DELETE\n', 'utf8');
+    const extLink = join(stagedRoot, 'core', 'external_link');
+    let linkCreated = false;
+    try {
+      symlinkSync(canaryDir, extLink, process.platform === 'win32' ? 'dir' : undefined);
+      linkCreated = true;
+    } catch {
+      if (process.platform === 'win32') {
+        try {
+          symlinkSync(canaryDir, extLink, 'junction');
+          linkCreated = true;
+        } catch {}
+      }
+    }
+    if (linkCreated) {
+      assert.equal(lstatSync(extLink).isSymbolicLink(), true, 'Expected symlink/junction at core/external_link');
+      const st3 = spawnSync(process.execPath, [syncBin, '--apply', '--no-cli', '--marketplace-dir', stageDir], { encoding: 'utf8' });
+      assert.equal(st3.status, 0, st3.stderr || st3.stdout);
+      assert.throws(() => lstatSync(extLink), { code: 'ENOENT' }, 'Incremental sync must remove symlink inside pluginDir');
+      assert.equal(existsSync(canaryFile), true, 'External canary file must remain intact after symlink prune');
+      assert.equal(readFileSync(canaryFile, 'utf8'), 'CANARY_DO_NOT_DELETE\n', 'External canary content must be 100% untouched');
+    }
   } finally {
     await srv.close();
   }
@@ -2649,6 +2702,7 @@ async function testZeroRestartHotReload(root) {
   mkdirSync(tmpData, { recursive: true });
   cpSync(join(REPO, 'mcp'), join(tmpRepo, 'mcp'), { recursive: true });
   cpSync(join(REPO, 'core', 'lib'), join(tmpRepo, 'core', 'lib'), { recursive: true });
+  cpSync(join(REPO, 'core', 'public'), join(tmpRepo, 'core', 'public'), { recursive: true });
   const rtPath = join(tmpRepo, 'mcp', 'runtime.mjs');
   const origRt = readFileSync(rtPath, 'utf8');
 
@@ -2698,6 +2752,18 @@ async function testZeroRestartHotReload(root) {
     const lBroken = await waitMsg((m) => m.id === 3);
     assert.equal(lBroken.result?.tools?.length, l1.result.tools.length);
 
+    writeFileSync(rtPath, '', 'utf8');
+    await new Promise((r) => setTimeout(r, 320));
+    send({ jsonrpc: '2.0', id: 31, method: 'tools/list', params: {} });
+    const lEmpty = await waitMsg((m) => m.id === 31);
+    assert.equal(lEmpty.result?.tools?.length, l1.result.tools.length);
+
+    rmSync(rtPath, { force: true });
+    await new Promise((r) => setTimeout(r, 320));
+    send({ jsonrpc: '2.0', id: 32, method: 'tools/list', params: {} });
+    const lMissing = await waitMsg((m) => m.id === 32);
+    assert.equal(lMissing.result?.tools?.length, l1.result.tools.length);
+
     writeFileSync(rtPath, origRt.replace('Open a local Markdown (.md) file', '[HOT_RELOAD_OK] Open a local Markdown (.md) file'), 'utf8');
     await waitMsg((m) => m.method === 'notifications/tools/list_changed', 8000);
     send({ jsonrpc: '2.0', id: 4, method: 'tools/list', params: {} });
@@ -2709,6 +2775,77 @@ async function testZeroRestartHotReload(root) {
   }
   const exitCode = await new Promise((res) => child.on('close', res));
   assert.equal(exitCode, 0, `MCP server exited with ${exitCode}`);
+
+  // MCP Apps (io.modelcontextprotocol/ui) worker hot-reload: codex-app-shell edit -> resources/list_changed -> fresh HTML + tools/call
+  const tmpAppsData = join(root, 'hot_mcp_apps_data');
+  mkdirSync(tmpAppsData, { recursive: true });
+  const appsSrv = await startServer({ port: 0, mode: 'standalone', token: 'hot-apps-tok', dataDir: tmpAppsData, registerRuntime: true });
+  try {
+    const appsChild = spawn(process.execPath, [join(tmpRepo, 'mcp', 'server.mjs')], {
+      env: { ...process.env, MD_WORD_PREVIEW_DATA_DIR: tmpAppsData, MD_WORD_PREVIEW_PORT: String(appsSrv.port), MD_WORD_PREVIEW_MCP_WATCH_MS: '120' },
+      stdio: ['pipe', 'pipe', 'pipe'],
+      windowsHide: true,
+    });
+    const appsMsgs = [];
+    const appsWaiters = [];
+    let appsBuf = '';
+    appsChild.stdout.on('data', (chunk) => {
+      appsBuf += chunk.toString('utf8');
+      let nl;
+      while ((nl = appsBuf.indexOf('\n')) >= 0) {
+        const ln = appsBuf.slice(0, nl).trim();
+        appsBuf = appsBuf.slice(nl + 1);
+        if (!ln) continue;
+        const obj = JSON.parse(ln);
+        appsMsgs.push(obj);
+        for (let i = appsWaiters.length - 1; i >= 0; i--) {
+          if (appsWaiters[i].pred(obj)) { const w = appsWaiters.splice(i, 1)[0]; w.res(obj); }
+        }
+      }
+    });
+    const waitApps = (pred, ms = 8000) => {
+      const hit = appsMsgs.find(pred);
+      if (hit) return Promise.resolve(hit);
+      return new Promise((res, rej) => {
+        const t = setTimeout(() => rej(new Error('MCP Apps hot-reload wait timeout')), ms);
+        appsWaiters.push({ pred, res: (m) => { clearTimeout(t); res(m); } });
+      });
+    };
+    const sendApps = (o) => appsChild.stdin.write(`${JSON.stringify(o)}\n`);
+    try {
+      sendApps({
+        jsonrpc: '2.0', id: 1, method: 'initialize',
+        params: { protocolVersion: '2026-01-26', capabilities: { extensions: { 'io.modelcontextprotocol/ui': { mimeTypes: ['text/html;profile=mcp-app'] } } } },
+      });
+      const initApps = await waitApps((m) => m.id === 1);
+      assert.equal(initApps.result?.capabilities?.resources?.listChanged, true);
+
+      sendApps({ jsonrpc: '2.0', id: 2, method: 'resources/read', params: { uri: 'ui://paper-pane/file-v4' } });
+      const htmlBefore = (await waitApps((m) => m.id === 2)).result?.contents?.[0]?.text || '';
+      assert.ok(htmlBefore.includes('codexHostLayout') && !htmlBefore.includes('/*HOT_CODEX_SHELL_OK*/'));
+
+      const shellPath = join(tmpRepo, 'mcp', 'codex-app-shell.mjs');
+      const origShell = readFileSync(shellPath, 'utf8');
+      writeFileSync(shellPath, origShell.replace("const hostLayoutCss = '", "const hostLayoutCss = '/*HOT_CODEX_SHELL_OK*/"), 'utf8');
+      await waitApps((m) => m.method === 'notifications/resources/list_changed', 8000);
+
+      sendApps({ jsonrpc: '2.0', id: 3, method: 'resources/read', params: { uri: 'ui://paper-pane/file-v4' } });
+      const htmlAfter = (await waitApps((m) => m.id === 3)).result?.contents?.[0]?.text || '';
+      assert.ok(htmlAfter.includes('/*HOT_CODEX_SHELL_OK*/'), 'Swapped MCP Apps worker must serve updated codex-app-shell HTML');
+
+      sendApps({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'paperpane_rpc_fetch', arguments: { method: 'GET', path: '/health' } } });
+      const rpcAfter = (await waitApps((m) => m.id === 4)).result;
+      assert.equal(rpcAfter.isError, false, JSON.stringify(rpcAfter));
+      assert.equal(rpcAfter.structuredContent.status, 200);
+      assert.equal(JSON.parse(rpcAfter.structuredContent.bodyText).ok, true);
+    } finally {
+      appsChild.stdin.end();
+    }
+    const appsExit = await new Promise((res) => appsChild.on('close', res));
+    assert.equal(appsExit, 0, `MCP Apps server exited with ${appsExit}`);
+  } finally {
+    await appsSrv.close({ forceAllConnections: true });
+  }
 
   const srv = await startServer({ port: 0, mode: 'standalone', token: 'hot-sse-tok', dataDir: tmpData, registerRuntime: false });
   const srvPort = srv.port;

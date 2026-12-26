@@ -69,10 +69,13 @@
       reqOpts.headers = { 'Content-Type': 'application/json', ...(reqOpts.headers || {}) };
     }
     const resp = await getFetcher()(url, reqOpts);
-    const data = await resp.json().catch(() => ({ ok: false, error: `HTTP ${resp.status}` }));
+    const parsed = await resp.json().catch(() => null);
+    const data = (parsed && typeof parsed === 'object')
+      ? parsed
+      : { ok: false, error: `HTTP ${resp.status}` };
     if (!resp.ok || data.ok === false) {
       const err = new Error(data.error || `请求失败 (${resp.status})`);
-      err.status = resp.status;
+      err.status = !resp.ok ? (Number(resp.status) || 0) : (Number(data.status) || Number(resp.status) || 0);
       err.data = data;
       throw err;
     }
@@ -328,10 +331,10 @@
     state.blobUrls = [];
   }
 
-  function toast(msg, isError = false) {
+  function toast(msg, isError = false, { bypassRestartMask = false } = {}) {
     let displayMsg = msg;
     let displayError = Boolean(isError);
-    if (displayError && isInRestartWindow() && /Failed to fetch|NetworkError|Load failed|HTTP 50[234]|ECONN/i.test(String(msg || ''))) {
+    if (!bypassRestartMask && displayError && isInRestartWindow() && /Failed to fetch|NetworkError|Load failed|fetch failed|HTTP 50[234]|ECONN|PaperPane MCP API 代理请求失败|本地 PaperPane API 请求超时|Codex Host RPC timeout|socket|abort/i.test(String(msg || ''))) {
       displayMsg = '插件后台正在热更新，稍候自动恢复…';
       displayError = false;
     }
@@ -1097,6 +1100,9 @@
   let saveQueued = false;
   let saveQueuedSilent = true;
   let saveQueuedKeepEditing = true;
+  let saveRunSeq = 0;
+  let transientAutoSaveRetries = 0;
+  const MAX_TRANSIENT_AUTOSAVE_RETRIES = 3;
   let lastSavedContent = '';
   let fileSessionSeq = 0;
   let localOpenSeq = 0;
@@ -1195,6 +1201,7 @@
     const mySeq = ++fileSessionSeq;
     conflictForceArmedUntil = 0;
     unboundDiscardArmedUntil = 0;
+    transientAutoSaveRetries = 0;
     try {
       if (state.filePath && !isSameFilePath(state.filePath, p)) {
         if (state.docKind === 'docx' && paperEditor) {
@@ -1235,6 +1242,7 @@
     }
 
     const switchingFile = !state.filePath || !isSameFilePath(state.filePath, data.path);
+    transientAutoSaveRetries = 0;
     state.filePath = data.path;
     state.docKind = isDocx ? 'docx' : (data.docKind || (/\.tex$/i.test(data.path) ? 'tex' : 'md'));
     state.figureTags = {};
@@ -1342,6 +1350,7 @@
     ++fileSessionSeq;
     openingFileTarget = '';
     conflictForceArmedUntil = 0;
+    transientAutoSaveRetries = 0;
     lastConflictDiskHash = '';
     state.filePath = '';
     clearPersistedScroll(prevPath);
@@ -1430,10 +1439,42 @@
     }
     const targetPath = state.filePath;
     const mySeq = fileSessionSeq;
+    const mySaveSeq = ++saveRunSeq;
     const editSnap = (paperEditor && paperEditor.getActiveEditSnapshot) ? paperEditor.getActiveEditSnapshot() : null;
     const contentToSave = getLiveFullText();
     if (state.mode !== 'edit') $('mdEditor').value = contentToSave;
     const allowForce = force || (!silent && Date.now() < conflictForceArmedUntil);
+    const SAVE_RETRY_DELAYS = [450, 900];
+    const isSaveSuperseded = () => (
+      mySeq !== fileSessionSeq
+      || !isSameFilePath(targetPath, state.filePath)
+      || mySaveSeq !== saveRunSeq
+      || saveQueued
+    );
+    const postFileSave = async (body) => {
+      for (let attempt = 0; ; attempt++) {
+        try {
+          return await api('/api/file/save', { method: 'POST', body });
+        } catch (err) {
+          const transient = isTransientRestartError(err);
+          if (transient && isCodexNativeRpc() && silent && transientAutoSaveRetries === 0 && attempt === 0) {
+            serverRestartingUntil = Math.max(serverRestartingUntil, Date.now() + 8000);
+          }
+          if (!transient || attempt >= SAVE_RETRY_DELAYS.length) throw err;
+          if (isSaveSuperseded()) {
+            const abortErr = new Error('Save superseded');
+            abortErr._superseded = true;
+            throw abortErr;
+          }
+          await new Promise((r) => setTimeout(r, SAVE_RETRY_DELAYS[attempt]));
+          if (isSaveSuperseded()) {
+            const abortErr = new Error('Save superseded');
+            abortErr._superseded = true;
+            throw abortErr;
+          }
+        }
+      }
+    };
     const runSave = async () => {
       let savedOk = false;
       try {
@@ -1441,14 +1482,11 @@
         let finalContent = contentToSave;
         let mergedExternal = false;
         try {
-          data = await api('/api/file/save', {
-            method: 'POST',
-            body: {
-              path: targetPath,
-              content: contentToSave,
-              baseHash: (!allowForce && state.contentHash) ? state.contentHash : undefined,
-              force: allowForce,
-            },
+          data = await postFileSave({
+            path: targetPath,
+            content: contentToSave,
+            baseHash: (!allowForce && state.contentHash) ? state.contentHash : undefined,
+            force: allowForce,
           });
         } catch (err) {
           if (err.status === 409 && err.data && err.data.conflict && typeof err.data.diskContent === 'string') {
@@ -1456,10 +1494,7 @@
             const m = tryThreeWayMerge(lastSavedContent, contentToSave, err.data.diskContent);
             if (m.ok) {
               finalContent = m.merged;
-              data = await api('/api/file/save', {
-                method: 'POST',
-                body: { path: targetPath, content: finalContent, baseHash: err.data.diskHash },
-              });
+              data = await postFileSave({ path: targetPath, content: finalContent, baseHash: err.data.diskHash });
               mergedExternal = true;
             } else {
               saveShadowDraft(contentToSave);
@@ -1473,6 +1508,7 @@
         }
         if (mySeq !== fileSessionSeq || !isSameFilePath(targetPath, state.filePath)) return true;
         conflictForceArmedUntil = 0;
+        transientAutoSaveRetries = 0;
         state.mtimeMs = data.mtimeMs;
         state.contentHash = data.contentHash || state.contentHash;
         if (data.historyStamp) state.historyStamp = data.historyStamp;
@@ -1550,11 +1586,42 @@
         savedOk = true;
         return true;
       } catch (err) {
+        if (err && err._superseded) {
+          if (mySeq === fileSessionSeq && isSameFilePath(targetPath, state.filePath)) state.dirty = true;
+          return false;
+        }
         if (isTransientRestartError(err)) {
+          if (mySeq !== fileSessionSeq || !isSameFilePath(targetPath, state.filePath)) return false;
+          if (saveQueued || mySaveSeq !== saveRunSeq) {
+            state.dirty = true;
+            return false;
+          }
           saveShadowDraft(contentToSave);
           state.dirty = true;
-          scheduleAutoSave(900);
-          if (!silent) toast('插件后台正在热更新，已暂存本地草稿并将自动保存…');
+          updateMeta();
+          if (silent && transientAutoSaveRetries < MAX_TRANSIENT_AUTOSAVE_RETRIES) {
+            transientAutoSaveRetries += 1;
+            if (transientAutoSaveRetries === 1) {
+              serverRestartingUntil = Math.max(serverRestartingUntil, Date.now() + 8000);
+            }
+            scheduleAutoSave(900 * transientAutoSaveRetries);
+            toast('插件后台正在热更新，已暂存本地草稿并将自动保存…');
+            return false;
+          }
+          transientAutoSaveRetries = 0;
+          if (isCodexNativeRpc() || Date.now() >= serverRestartingUntil) {
+            serverRestartingUntil = 0;
+          }
+          toast(`保存失败: ${err && err.message ? err.message : err}`, true, { bypassRestartMask: true });
+          return false;
+        }
+        const hadTransientRetries = transientAutoSaveRetries > 0;
+        transientAutoSaveRetries = 0;
+        if (hadTransientRetries && silent && mySeq === fileSessionSeq && isSameFilePath(targetPath, state.filePath)) {
+          saveShadowDraft(contentToSave);
+          state.dirty = true;
+          updateMeta();
+          toast(`保存失败: ${err && err.message ? err.message : err}`, true, { bypassRestartMask: true });
           return false;
         }
         throw err;
@@ -1569,6 +1636,7 @@
 
   let docxPatchChain = Promise.resolve();
   let docxPatchBusy = 0;
+  let docxPatchFailSeq = 0;
 
   function handleDocxPatch(req) {
     const job = docxPatchChain.then(() => runDocxPatchNow(req));
@@ -1617,10 +1685,16 @@
         try {
           return await api('/api/docx/patch', { method: 'POST', body });
         } catch (err) {
-          const canRetry = (!err || !err.status || err.status === 502 || err.status === 503 || err.status === 504)
-            && isTransientRestartError(err);
+          const transient = isTransientRestartError(err);
+          if (transient && isCodexNativeRpc()) {
+            serverRestartingUntil = Math.max(serverRestartingUntil, Date.now() + 8000);
+          }
+          const st = Number(err && (err.status || err.statusCode)) || 0;
+          const canRetry = (!err || st === 0 || st >= 502) && transient;
           if (!canRetry || attempt >= 3) throw err;
+          if (mySeq !== fileSessionSeq || !isSameFilePath(targetPath, state.filePath)) throw err;
           await new Promise((r) => setTimeout(r, 750));
+          if (mySeq !== fileSessionSeq || !isSameFilePath(targetPath, state.filePath)) throw err;
         }
       }
     };
@@ -1786,10 +1860,13 @@
           } else {
             toast('检测到 AI 刚更新了同一段落，已刷新为最新文档（原版已自动备份至历史）', true);
           }
+          docxPatchFailSeq += 1;
           return;
         } catch {}
+        docxPatchFailSeq += 1;
         toast('检测到外部或 AI 刚更新了 .docx，请刷新后重试（原版已在历史时光机备份）', true);
       } else {
+        docxPatchFailSeq += 1;
         if (updatedCurrent && preRes && mySeq === fileSessionSeq && isSameFilePath(targetPath, state.filePath)) {
           state.mtimeMs = preRes.mtimeMs;
           state.contentHash = preRes.contentHash || state.contentHash;
@@ -1801,8 +1878,13 @@
           updateMeta();
         }
         if (isTransientRestartError(err)) {
+          if (isCodexNativeRpc()) {
+            serverRestartingUntil = Math.max(serverRestartingUntil, Date.now() + 8000);
+          }
           deferReloadAfterError = true;
-          toast('插件后台正在热更新，稍候自动恢复后请重试本次修改…');
+          if (mySeq === fileSessionSeq && isSameFilePath(targetPath, state.filePath)) {
+            toast('插件后台正在热更新，稍候自动恢复后请重试本次修改…');
+          }
         } else {
           toast(`保存 Word 失败: ${err.message}`, true);
         }
@@ -2110,11 +2192,21 @@
   }
 
   function isTransientRestartError(err) {
+    const st = Number(err && (err.status || err.statusCode)) || 0;
+    if (st > 0 && st < 502) return false;
+    const msg = String((err && err.message) || err || '');
+    if (isCodexNativeRpc()) {
+      if (!err) return isInRestartWindow();
+      if (st === 502 || st === 503 || st === 504) return true;
+      if (st === 0 || st >= 502) {
+        return /ECONNREFUSED|ECONNRESET|Failed to fetch|NetworkError|fetch failed|PaperPane MCP API 代理请求失败|本地 PaperPane API 请求超时|Codex Host RPC timeout|socket|abort/i.test(msg);
+      }
+      return false;
+    }
     if (!isInRestartWindow()) return false;
     if (!err) return true;
-    const status = typeof err.status === 'number' ? err.status : 0;
-    if (status === 0 || status === 502 || status === 503 || status === 504) return true;
-    return /Failed to fetch|NetworkError|Load failed|ERR_CONNECTION|ECONNREFUSED|ECONNRESET|fetch/i.test(String(err.message || err || ''));
+    if (st === 0 || st === 502 || st === 503 || st === 504) return true;
+    return /Failed to fetch|NetworkError|Load failed|ERR_CONNECTION|ECONNREFUSED|ECONNRESET|fetch/i.test(msg);
   }
 
   function stopRestartProbe() {
@@ -2156,6 +2248,7 @@
     return Boolean(
       (paperEditor && typeof paperEditor.isEditing === 'function' && paperEditor.isEditing())
       || (state.mode === 'edit' && state.dirty)
+      || (!state.filePath && state.dirty)
       || focusedEditable
       || activeSavePromise
       || docxPatchBusy > 0
@@ -2982,7 +3075,7 @@
       });
     }
 
-    $('mdEditor').addEventListener('input', () => { state.dirty = true; updateMeta(); scheduleAutoSave(1000); });
+    $('mdEditor').addEventListener('input', () => { transientAutoSaveRetries = 0; state.dirty = true; updateMeta(); scheduleAutoSave(1000); });
     $('mdEditor').addEventListener('keydown', (e) => {
       if (e.key === 'Tab') {
         e.preventDefault();
@@ -2990,6 +3083,7 @@
         const s = el.selectionStart;
         el.value = el.value.slice(0, s) + '  ' + el.value.slice(el.selectionEnd);
         el.selectionStart = el.selectionEnd = s + 2;
+        transientAutoSaveRetries = 0;
         state.dirty = true;
         updateMeta();
         scheduleAutoSave(1000);
@@ -3049,6 +3143,48 @@
         saveFile().then((ok) => { if (ok && state.autoRefresh && state.mode === 'preview') renderPreview(false); });
       } else if (((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'r') || e.key === 'F5') {
         savePersistedScroll();
+        if (isCodexNativeRpc()) {
+          e.preventDefault();
+          if (e.repeat) return;
+          (async () => {
+            try {
+              const startPath = state.filePath;
+              const startSeq = fileSessionSeq;
+              if (!startPath) {
+                if (state.dirty) {
+                  toast('当前临时文档未绑定磁盘路径，无法从磁盘重新加载');
+                } else {
+                  await loadRecentFiles().catch(() => {});
+                  toast('已刷新最近文件列表');
+                }
+                return;
+              }
+              if (state.docKind === 'docx') {
+                const startDocxFailSeq = docxPatchFailSeq;
+                let docxSaveFailed = false;
+                if (paperEditor && paperEditor.isEditing()) {
+                  if (typeof paperEditor.flushActiveCommit === 'function') await paperEditor.flushActiveCommit();
+                  else paperEditor.commitActive(false);
+                }
+                await docxPatchChain.catch(() => { docxSaveFailed = true; });
+                if ((paperEditor && paperEditor.isEditing()) || docxSaveFailed || docxPatchFailSeq !== startDocxFailSeq) return;
+              } else if (state.dirty || activeSavePromise || (paperEditor && paperEditor.isEditing())) {
+                const savedOk = await saveFile({ silent: true, keepEditing: false }).catch((err) => {
+                  toast(`保存失败，已取消刷新: ${err && err.message ? err.message : err}`, true, { bypassRestartMask: true });
+                  return false;
+                });
+                if (!savedOk) return;
+              }
+              if (fileSessionSeq !== startSeq || !isSameFilePath(state.filePath, startPath)) return;
+              savePersistedScroll();
+              await openFile(startPath, false, { restoreSavedScroll: true });
+              if (isSameFilePath(startPath, state.filePath)) toast('已刷新当前文档');
+            } catch (err) {
+              toast(`刷新失败: ${err && err.message ? err.message : String(err)}`, true);
+            }
+          })();
+          return;
+        }
         if ((state.dirty || activeSavePromise) && state.filePath) {
           e.preventDefault();
           saveFile({ silent: true, keepEditing: true }).finally(() => {
@@ -3391,6 +3527,7 @@
         openingFileTarget = '';
         conflictForceArmedUntil = 0;
         unboundDiscardArmedUntil = 0;
+        transientAutoSaveRetries = 0;
         lastConflictDiskHash = '';
         state.filePath = '';
         resetReadingScrollState('', true);
@@ -4573,6 +4710,7 @@
         fetchBlobUrl: fetchPaperAssetUrl,
         onTextChange: (nextText, meta) => {
           $('mdEditor').value = nextText;
+          transientAutoSaveRetries = 0;
           state.dirty = true;
           updateMeta();
           if (reviewQueue && reviewQueue.refreshStaleState) reviewQueue.refreshStaleState();
@@ -4584,6 +4722,7 @@
           }
         },
         onLiveInput: () => {
+          transientAutoSaveRetries = 0;
           state.dirty = true;
           updateMeta();
           scheduleAutoSave(1000);

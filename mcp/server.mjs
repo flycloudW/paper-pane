@@ -60,7 +60,19 @@ function computeWatchedStamp() {
 
 function checkWatchedFilesSyntax() {
   for (const file of getWatchedFiles()) {
-    if (!existsSync(file)) continue;
+    if (!existsSync(file)) {
+      const error = `missing watched file: ${basename(file)}`;
+      return { ok: false, file, detail: error, error };
+    }
+    try {
+      if (statSync(file).size === 0) {
+        const error = `empty watched file (0 bytes): ${basename(file)}`;
+        return { ok: false, file, detail: error, error };
+      }
+    } catch (err) {
+      const error = (err && err.message) || `stat failed: ${basename(file)}`;
+      return { ok: false, file, detail: error, error };
+    }
     const res = spawnSync(process.execPath, ['--check', file], {
       windowsHide: true,
       timeout: 4000,
@@ -70,7 +82,7 @@ function checkWatchedFilesSyntax() {
       const detail = (res.stderr && res.stderr.toString('utf8').trim())
         || (res.error && res.error.message)
         || `exit ${res.status}`;
-      return { ok: false, file, detail };
+      return { ok: false, file, detail, error: detail };
     }
   }
   return { ok: true };
@@ -241,7 +253,7 @@ function runPrewarm(targetStamp) {
     if (!syn.ok) {
       failedStamp = stampBeforeSpawn;
       failedTickCount = 0;
-      process.stderr.write(`[md-word-preview-mcp] hot-reload skipped (syntax error in ${basename(syn.file)}): ${syn.detail}\n`);
+      process.stderr.write(`[md-word-preview-mcp] hot-reload skipped (syntax error in ${basename(syn.file)}): ${syn.detail || syn.error}\n`);
       return null;
     }
     try {
@@ -428,7 +440,7 @@ async function handleRpcMessage(msg) {
       result: {
         protocolVersion: proto,
         capabilities,
-        serverInfo: { name: 'md-word-preview-mcp', version: '2.4.2' },
+        serverInfo: { name: 'md-word-preview-mcp', version: '2.4.3' },
         instructions,
       },
     });

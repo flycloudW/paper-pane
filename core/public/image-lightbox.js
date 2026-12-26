@@ -30,6 +30,8 @@
 
   let dom = null;
   let bound = false;
+  let stageResizeObserver = null;
+  let codexHostContextBound = false;
 
   function clamp(val, lo, hi) {
     return Math.min(hi, Math.max(lo, val));
@@ -50,6 +52,8 @@
     if (/^\/(?!\/)/.test(s)) return true;
     if (/^(?:https?:\/\/|sidecar:\/\/|vscode-webview:\/\/)/i.test(s)) return true;
     if (/^blob:(?:https?:\/\/|sidecar:\/\/|vscode-webview:\/\/|null\/)/i.test(s)) return true;
+    const orig = (window.location && typeof window.location.origin === 'string') ? window.location.origin : '';
+    if (orig && orig !== 'null' && s.startsWith('blob:' + orig + '/')) return true;
     if (/^data:image\/(?:png|jpe?g|gif|webp|bmp|avif|svg\+xml)(?:[;,]|$)/i.test(s)) return true;
     return false;
   }
@@ -222,6 +226,30 @@
       toolbar, zoomLabel, fitBtn, actualBtn,
     };
     bindModalEvents(dom);
+    if (typeof ResizeObserver === 'function') {
+      if (stageResizeObserver) {
+        try { stageResizeObserver.disconnect(); } catch {}
+      }
+      stageResizeObserver = new ResizeObserver(() => {
+        if (state.open) onResize();
+      });
+      try { stageResizeObserver.observe(stage); } catch {}
+    }
+    if (!codexHostContextBound) {
+      const codexBridge = window.__WORD_PREVIEW_CODEX_BRIDGE__;
+      if (codexBridge && typeof codexBridge.onHostContext === 'function') {
+        codexHostContextBound = true;
+        try {
+          codexBridge.onHostContext(() => {
+            if (typeof requestAnimationFrame === 'function') {
+              requestAnimationFrame(() => { if (state.open) onResize(); });
+            } else {
+              setTimeout(() => { if (state.open) onResize(); }, 0);
+            }
+          });
+        } catch {}
+      }
+    }
     return dom;
   }
 

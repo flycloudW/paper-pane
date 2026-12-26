@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { spawnSync } from 'node:child_process';
-import { accessSync, constants as fsConstants, copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { accessSync, constants as fsConstants, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -92,6 +92,125 @@ function makeFilter(baseDir) {
   };
 }
 
+function lstatSafe(p) {
+  try {
+    return lstatSync(p);
+  } catch (err) {
+    if (err && (err.code === 'ENOENT' || err.code === 'ENOTDIR')) return null;
+    throw err;
+  }
+}
+
+function writeBufferAtomic(dst, buf) {
+  mkdirSync(dirname(dst), { recursive: true });
+  const tmp = `${dst}.tmp.${process.pid}.${Date.now()}`;
+  try {
+    writeFileSync(tmp, buf);
+    let lastErr = null;
+    for (let attempt = 0; attempt < 5; attempt++) {
+      try {
+        renameSync(tmp, dst);
+        return;
+      } catch (err) {
+        lastErr = err;
+        if (err && (err.code === 'EPERM' || err.code === 'EBUSY' || err.code === 'EACCES') && attempt < 4) {
+          const sab = new Int32Array(new SharedArrayBuffer(4));
+          Atomics.wait(sab, 0, 0, 25 * (attempt + 1));
+          continue;
+        }
+        break;
+      }
+    }
+    throw lastErr;
+  } catch (err) {
+    try { unlinkSync(tmp); } catch {}
+    throw err;
+  }
+}
+
+function safeRemove(target) {
+  try {
+    const lst = lstatSafe(target);
+    if (!lst) return;
+    if (lst.isSymbolicLink()) {
+      try {
+        unlinkSync(target);
+      } catch (err) {
+        if (err && err.code === 'ENOENT') return;
+        rmSync(target, { force: true });
+      }
+      return;
+    }
+    rmSync(target, { recursive: true, force: true });
+  } catch (err) {
+    if (!err || (err.code !== 'EPERM' && err.code !== 'EBUSY' && err.code !== 'ENOENT')) throw err;
+  }
+}
+
+function copyFileIfChanged(src, dst) {
+  const srcLst = lstatSafe(src);
+  if (!srcLst || srcLst.isSymbolicLink() || !srcLst.isFile()) return false;
+  mkdirSync(dirname(dst), { recursive: true });
+  const srcBuf = readFileSync(src);
+  const dstLst = lstatSafe(dst);
+  if (dstLst) {
+    if (dstLst.isSymbolicLink() || !dstLst.isFile()) {
+      safeRemove(dst);
+    } else if (dstLst.size === srcBuf.length) {
+      try {
+        if (Buffer.compare(srcBuf, readFileSync(dst)) === 0) return false;
+      } catch {}
+    }
+  }
+  writeBufferAtomic(dst, srcBuf);
+  return true;
+}
+
+function writeTextIfChanged(dst, text) {
+  mkdirSync(dirname(dst), { recursive: true });
+  const nextBuf = Buffer.from(String(text), 'utf8');
+  const dstLst = lstatSafe(dst);
+  if (dstLst) {
+    if (dstLst.isSymbolicLink() || !dstLst.isFile()) {
+      safeRemove(dst);
+    } else if (dstLst.size === nextBuf.length) {
+      try {
+        if (Buffer.compare(readFileSync(dst), nextBuf) === 0) return false;
+      } catch {}
+    }
+  }
+  writeBufferAtomic(dst, nextBuf);
+  return true;
+}
+
+function syncTreeIncremental(src, dst, filter) {
+  if (filter && !filter(src)) return;
+  const srcLst = lstatSafe(src);
+  if (!srcLst || srcLst.isSymbolicLink()) return;
+  if (srcLst.isDirectory()) {
+    const dstLst = lstatSafe(dst);
+    if (dstLst && (dstLst.isSymbolicLink() || !dstLst.isDirectory())) {
+      safeRemove(dst);
+    }
+    mkdirSync(dst, { recursive: true });
+    const expected = new Set();
+    for (const ent of readdirSync(src, { withFileTypes: true })) {
+      if (ent.isSymbolicLink()) continue;
+      const childSrc = join(src, ent.name);
+      if (filter && !filter(childSrc)) continue;
+      expected.add(ent.name);
+      syncTreeIncremental(childSrc, join(dst, ent.name), filter);
+    }
+    try {
+      for (const ent of readdirSync(dst, { withFileTypes: true })) {
+        if (!expected.has(ent.name)) safeRemove(join(dst, ent.name));
+      }
+    } catch {}
+  } else if (srcLst.isFile()) {
+    copyFileIfChanged(src, dst);
+  }
+}
+
 function resolveCodexBin() {
   if (process.platform === 'win32') {
     const npmCmd = join(process.env.APPDATA || join(homedir(), 'AppData', 'Roaming'), 'npm', 'codex.cmd');
@@ -130,12 +249,11 @@ function runCodexCli(args) {
 function stageLocalMarketplace(marketplaceDir, pythonPath) {
   const agentsDir = join(marketplaceDir, '.agents', 'plugins');
   const pluginDir = join(marketplaceDir, 'plugins', PLUGIN_NAME);
+  const agentsLst = lstatSafe(agentsDir);
+  if (agentsLst && (agentsLst.isSymbolicLink() || !agentsLst.isDirectory())) safeRemove(agentsDir);
+  const pluginLst = lstatSafe(pluginDir);
+  if (pluginLst && (pluginLst.isSymbolicLink() || !pluginLst.isDirectory())) safeRemove(pluginDir);
   mkdirSync(agentsDir, { recursive: true });
-  try {
-    rmSync(pluginDir, { recursive: true, force: true });
-  } catch (err) {
-    if (!err || (err.code !== 'EPERM' && err.code !== 'EBUSY')) throw err;
-  }
   mkdirSync(pluginDir, { recursive: true });
 
   const marketplaceJson = {
@@ -149,19 +267,41 @@ function stageLocalMarketplace(marketplaceDir, pythonPath) {
       },
     ],
   };
-  writeFileSync(join(agentsDir, 'marketplace.json'), JSON.stringify(marketplaceJson, null, 2) + '\n', 'utf8');
+  writeTextIfChanged(join(agentsDir, 'marketplace.json'), JSON.stringify(marketplaceJson, null, 2) + '\n');
 
+  const expectedTop = new Set(['core', 'mcp', '.mcp.json']);
   for (const rel of ['.codex-plugin', 'assets', 'skills']) {
-    cpSync(join(__dirname, rel), join(pluginDir, rel), { recursive: true, force: true, filter: makeFilter(__dirname) });
+    const srcDir = join(__dirname, rel);
+    const srcLst = lstatSafe(srcDir);
+    if (!srcLst || srcLst.isSymbolicLink()) continue;
+    expectedTop.add(rel);
+    syncTreeIncremental(srcDir, join(pluginDir, rel), makeFilter(__dirname));
   }
-  cpSync(CORE_SRC, join(pluginDir, 'core'), { recursive: true, force: true, filter: makeFilter(CORE_SRC) });
-  cpSync(MCP_SRC, join(pluginDir, 'mcp'), { recursive: true, force: true, filter: makeFilter(MCP_SRC) });
-  if (existsSync(CLI_APP_SRC)) {
-    cpSync(CLI_APP_SRC, join(pluginDir, 'adapters', 'cli-app'), { recursive: true, force: true, filter: makeFilter(CLI_APP_SRC) });
+  syncTreeIncremental(CORE_SRC, join(pluginDir, 'core'), makeFilter(CORE_SRC));
+  syncTreeIncremental(MCP_SRC, join(pluginDir, 'mcp'), makeFilter(MCP_SRC));
+  const cliAppLst = lstatSafe(CLI_APP_SRC);
+  if (cliAppLst && !cliAppLst.isSymbolicLink()) {
+    expectedTop.add('adapters');
+    const adaptersDst = join(pluginDir, 'adapters');
+    const adaptersLst = lstatSafe(adaptersDst);
+    if (adaptersLst && (adaptersLst.isSymbolicLink() || !adaptersLst.isDirectory())) {
+      safeRemove(adaptersDst);
+    }
+    mkdirSync(adaptersDst, { recursive: true });
+    syncTreeIncremental(CLI_APP_SRC, join(adaptersDst, 'cli-app'), makeFilter(CLI_APP_SRC));
+    try {
+      for (const ent of readdirSync(adaptersDst, { withFileTypes: true })) {
+        if (ent.name !== 'cli-app') safeRemove(join(adaptersDst, ent.name));
+      }
+    } catch {}
   }
   for (const doc of ['LICENSE', 'THIRD_PARTY_NOTICES.md']) {
     const src = join(REPO_ROOT, doc);
-    if (existsSync(src)) copyFileSync(src, join(pluginDir, doc));
+    const srcLst = lstatSafe(src);
+    if (srcLst && !srcLst.isSymbolicLink() && srcLst.isFile()) {
+      expectedTop.add(doc);
+      copyFileIfChanged(src, join(pluginDir, doc));
+    }
   }
 
   const serverEntry = join(pluginDir, 'mcp', 'server.mjs');
@@ -181,7 +321,12 @@ function stageLocalMarketplace(marketplaceDir, pythonPath) {
       },
     },
   };
-  writeFileSync(join(pluginDir, '.mcp.json'), JSON.stringify(mcpConfig, null, 2) + '\n', 'utf8');
+  writeTextIfChanged(join(pluginDir, '.mcp.json'), JSON.stringify(mcpConfig, null, 2) + '\n');
+  try {
+    for (const ent of readdirSync(pluginDir, { withFileTypes: true })) {
+      if (!expectedTop.has(ent.name)) safeRemove(join(pluginDir, ent.name));
+    }
+  } catch {}
   return { marketplaceDir, pluginDir, serverEntry };
 }
 

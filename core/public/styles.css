@@ -2322,6 +2322,8 @@ body.vscode-high-contrast .rr-tick-doing.is-active { background: #6ee7b7; box-sh
 html.pp-lb-open { overflow: hidden; }
 .pp-lightbox {
   position: fixed; inset: 0; z-index: 9500;
+  box-sizing: border-box;
+  padding: var(--sa-top, 0px) var(--sa-right, 0px) calc(var(--sa-bottom, 0px) + var(--occ-bottom, 0px)) var(--sa-left, 0px);
   display: flex; flex-direction: column;
   background: rgba(15, 17, 23, 0.90);
   backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
@@ -2397,7 +2399,7 @@ html.pp-lb-open { overflow: hidden; }
 }
 .pp-lb-toolbar {
   display: inline-flex; align-items: center; justify-content: center; flex-wrap: wrap;
-  gap: 5px; max-width: calc(100vw - 20px); padding: 5px 8px; border-radius: 10px;
+  gap: 5px; max-width: 100%; box-sizing: border-box; padding: 5px 8px; border-radius: 10px;
   background: rgba(30, 32, 40, 0.92); border: 1px solid rgba(255, 255, 255, 0.16);
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.38);
 }
