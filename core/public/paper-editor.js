@@ -96,6 +96,20 @@
     let a4PagedMode = readSavedA4PagedMode();
     const undoStack = [];
     const imgCache = new Map();
+    const crossRefNav = (window.PaperPaneCrossRefs && typeof window.PaperPaneCrossRefs.createCrossRefNavigator === 'function')
+      ? window.PaperPaneCrossRefs.createCrossRefNavigator({
+          sheetEl,
+          getScrollContainer: () => container,
+          onJumpToBlock: (targetIdx) => {
+            if (!Number.isInteger(targetIdx) || targetIdx < 0 || targetIdx >= blocks.length) return false;
+            const el = sheetEl.querySelector(`.paper-block[data-idx="${targetIdx}"]`);
+            if (!el) return false;
+            pulseJumpHighlight(el);
+            return true;
+          },
+          onBeforeRestore: () => clearPendingAnchorLock(),
+        })
+      : null;
 
     function syncPagedModeClass() {
       const pageEl = sheetEl && sheetEl.closest ? sheetEl.closest('.paper-page') : null;
@@ -2090,6 +2104,7 @@
         sheetEl.appendChild(empty);
         totalPages = 1;
         pageTops = [0];
+        if (crossRefNav) crossRefNav.refresh([], [], docKind);
         updatePageBadge();
         return;
       }
@@ -2245,6 +2260,7 @@
           const targetEl = (typeof Element !== 'undefined' && e.target instanceof Element)
             ? e.target
             : (e.target && e.target.nodeType === 1 ? e.target : (e.target && e.target.parentElement));
+          if ((e.ctrlKey || e.metaKey) && targetEl && targetEl.closest && targetEl.closest('.xref-link')) return;
           if (el.classList.contains('editing') || (targetEl && targetEl.closest && targetEl.closest(INTERACTIVE_BLOCK_UI_SEL))) return;
           if (hardLocked) {
             if (onReadOnlyNotice) onReadOnlyNotice(blk.lockReason || blk.protectedReason || '该 Word 原生对象受保护（只读）');
@@ -2265,6 +2281,7 @@
         refreshAllBlockTags();
         refreshAllProposals();
         refreshBookmarkUi();
+        if (crossRefNav) crossRefNav.refresh(blocks, eqNums, docKind);
       } finally {
         inBatchRender = false;
       }
@@ -2883,6 +2900,7 @@
         if (switched) {
           clearImgCache();
           clearPendingAnchorLock();
+          if (crossRefNav) crossRefNav.clearHistory();
           if (nextPath) filePath = nextPath;
           undoStack.length = 0;
           figureTagsByRel = {};
@@ -2918,6 +2936,7 @@
         if (switched) {
           clearImgCache();
           clearPendingAnchorLock();
+          if (crossRefNav) crossRefNav.clearHistory();
           if (nextPath) filePath = nextPath;
           undoStack.length = 0;
           figureTagsByRel = {};
@@ -2953,6 +2972,7 @@
         clearImgCache();
         clearPropBlobs();
         clearPendingAnchorLock();
+        if (crossRefNav) crossRefNav.clearHistory();
         fullText = '';
         filePath = '';
         docKind = 'md';

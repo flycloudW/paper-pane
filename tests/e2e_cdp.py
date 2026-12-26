@@ -2258,6 +2258,183 @@ def verify_docx_formula_audit_and_table_math(cdp, work_dir: Path, base_url: str)
     print("DOCX_FORMULA_AUDIT_AND_TABLE_MATH_E2E_PASSED")
 
 
+def verify_cross_ref_ctrl_click(cdp, work_dir: Path):
+    fig_img = work_dir / "xref_arch.png"
+    fig_img.write_bytes(PNG_1X1)
+    filler = (
+        "离散时间状态空间反演问题具有显著的非线性与病态性，需要结合物理观测模型与多尺度正则化策略"
+        "以抑制估计误差并提升空间分辨率。本段用于构建跨屏阅读距离以验证精确跳转与返回原位滚动恢复。"
+    )
+    parts = [
+        "# 第二章 基于先验约束的稀疏反演方法",
+        (
+            "本章核心框架如图2-4(a)所示，主要性能指标对比见表2-1，正演约束条件由式(2-13)给出，"
+            "详细网络结构设计在第2.3节展开，整体脉络承接第二章讨论，相关方法背景可参考文献[1, 2]。未定义引用如图9-9和式(9-9)保持纯文本。"
+        ),
+        *[f"第 {i} 节前置讨论：{filler}" for i in range(1, 9)],
+        "![图2-4 系统架构示意图](xref_arch.png)",
+        "图2-4 基于物理先验引导的稀疏反演网络整体架构",
+        *[f"图后分析段落 {i}：{filler}" + ("（可进一步参见表2-1）" if i == 1 else "") for i in range(1, 7)],
+        "表2-1 不同重建算法在验证集上的定量指标对比",
+        "| 方法 | RMSE | CC | SSIM |\n| :--- | :---: | :---: | :---: |\n| Baseline-A | 0.214 | 0.862 | 0.891 |\n| 本文方法 | 0.118 | 0.954 | 0.963 |",
+        *[f"表后分析段落 {i}：{filler}" for i in range(1, 7)],
+        "$$\\min_{\\mathbf{x}} \\frac{1}{2}\\|\\mathbf{A}\\mathbf{x} - \\mathbf{y}\\|_2^2 + \\lambda \\|\\mathbf{x}\\|_1 \\tag{2-13}$$",
+        *[f"公式推导说明 {i}：{filler}" for i in range(1, 7)],
+        "## 2.3 多尺度网络结构与残差融合设计",
+        f"本节围绕多尺度特征融合模块展开详细阐述。{filler}",
+        *[f"章节实验讨论 {i}：{filler}" for i in range(1, 7)],
+        "## 参考文献",
+        "[1]张三, 李四. 稀疏状态估计与正则化反演方法综述[J]. 信号处理学报, 2025, 41(1): 1-12.",
+        "[2] Wang Y, Chen X. Physics-guided sparse inversion for multi-scale signal reconstruction[J]. Signal Proc., 2026, 37(2): 025401.",
+    ]
+    doc = work_dir / "cross_ref_nav_test.md"
+    doc.write_text("\n\n".join(parts) + "\n", encoding="utf-8")
+
+    cdp.eval(f"""(() => {{
+      const bar = document.getElementById('pathInputBar');
+      if (bar.classList.contains('hidden')) document.getElementById('btnTogglePathEdit').click();
+      document.getElementById('filePathInput').value = {json.dumps(str(doc))};
+      document.getElementById('btnOpenPath').click();
+    }})()""")
+    wait_for(cdp, "document.getElementById('fileNameLabel').textContent === 'cross_ref_nav_test.md' && document.querySelectorAll('#paperSheet .xref-link').length >= 6")
+    cdp.eval("document.getElementById('paperCanvas').scrollTop = 0")
+    time.sleep(0.25)
+
+    init_chk = cdp.eval("""(() => {
+      const sheet = document.getElementById('paperSheet');
+      const originBlk = sheet.querySelector('.paper-block[data-idx="1"]');
+      const links = Array.from(originBlk.querySelectorAll('.xref-link'));
+      const figLink = links.find(l => l.textContent.trim() === '图2-4(a)');
+      const cs = figLink ? getComputedStyle(figLink) : null;
+      const capBlk = Array.from(sheet.querySelectorAll('.paper-block')).find(b => b.textContent.includes('图2-4 基于物理先验'));
+      const ref2Blk = Array.from(sheet.querySelectorAll('.paper-block')).find(b => b.textContent.includes('Wang Y, Chen X'));
+      return {
+        texts: links.map(l => l.textContent.trim()),
+        kinds: links.map(l => l.dataset.xrefKind),
+        hasMod: sheet.classList.contains('is-xref-mod'),
+        decor: cs ? cs.textDecorationLine : '',
+        cursor: cs ? cs.cursor : '',
+        capSelfLinks: capBlk ? capBlk.querySelectorAll('.xref-link').length : -1,
+        ref2SelfLinks: ref2Blk ? ref2Blk.querySelectorAll('.xref-link').length : -1,
+      };
+    })()""")
+    for want in ("图2-4(a)", "表2-1", "式(2-13)", "第2.3节", "第二章", "1", "2"):
+        assert want in init_chk["texts"], f"Missing xref-link {want!r}: {init_chk}"
+    assert "图9-9" not in init_chk["texts"] and "式(9-9)" not in init_chk["texts"], init_chk
+    assert not init_chk["hasMod"] and init_chk["decor"] == "none" and init_chk["cursor"] != "pointer", init_chk
+    assert init_chk["capSelfLinks"] == 0 and init_chk["ref2SelfLinks"] == 0, init_chk
+
+    # Plain click without Ctrl MUST NOT jump or show return pill
+    cdp.eval("""(() => {
+      const link = Array.from(document.querySelectorAll('.paper-block[data-idx="1"] .xref-link')).find(l => l.textContent.trim() === '图2-4(a)');
+      link.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, button: 0, ctrlKey: false }));
+    })()""")
+    time.sleep(0.15)
+    assert cdp.eval("document.getElementById('paperCanvas').scrollTop === 0 && !document.querySelector('.xref-back-pill:not(.hidden)')")
+
+    # Hold Ctrl -> is-xref-mod active; Ctrl+Click on 图2-4(a) -> jumps to 图2-4 caption + shows pill
+    cdp.eval("window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Control', ctrlKey: true, bubbles: true }))")
+    assert cdp.eval("document.getElementById('paperSheet').classList.contains('is-xref-mod')")
+    cdp.eval("""(() => {
+      const link = Array.from(document.querySelectorAll('.paper-block[data-idx="1"] .xref-link')).find(l => l.textContent.trim() === '图2-4(a)');
+      link.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, button: 0, ctrlKey: true }));
+    })()""")
+    wait_for(cdp, "Boolean(document.querySelector('.xref-back-pill:not(.hidden)')) && document.getElementById('paperCanvas').scrollTop > 200")
+    time.sleep(0.25)
+    fig_chk = cdp.eval("""(() => {
+      const sc = document.getElementById('paperCanvas');
+      const pill = document.querySelector('.xref-back-pill');
+      const badge = document.getElementById('paperPageBadge');
+      const cap = Array.from(document.querySelectorAll('.paper-block')).find(b => b.textContent.includes('图2-4 基于物理先验'));
+      const sr = sc.getBoundingClientRect(), cr = cap.getBoundingClientRect();
+      const pr = pill.getBoundingClientRect(), br = badge.getBoundingClientRect();
+      return {
+        scrollTop: Math.round(sc.scrollTop),
+        inView: cr.top >= sr.top - 20 && cr.bottom <= sr.bottom + 20,
+        highlighted: cap.classList.contains('prop-jump-highlight'),
+        pillText: pill.textContent.trim(),
+        noOverlap: pr.right < br.left || pr.bottom < br.top || pr.top > br.bottom,
+      };
+    })()""")
+    assert fig_chk["inView"] and fig_chk["highlighted"] and "返回原位" in fig_chk["pillText"] and fig_chk["noOverlap"], fig_chk
+    cdp.shot(SHOT_DIR / "22_cross_ref_jump.png")
+
+    # Multi-step jump stack (depth=2 -> count badge '2' -> Alt+ArrowLeft -> depth=1 -> pill click -> origin)
+    cdp.eval("""(() => {
+      const p1 = Array.from(document.querySelectorAll('#paperSheet .paper-block')).find(b => b.textContent.includes('图后分析段落 1'));
+      const tabLink = p1 && p1.querySelector('.xref-link[data-xref-kind="tab"]');
+      if (!tabLink) throw new Error('Missing nested tab link');
+      tabLink.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, button: 0, ctrlKey: true }));
+    })()""")
+    wait_for(cdp, "(document.querySelector('.xref-back-count:not(.hidden)')?.textContent || '') === '2'")
+    cdp.eval("window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', altKey: true, bubbles: true, cancelable: true }))")
+    wait_for(cdp, "document.querySelector('.xref-back-count')?.classList.contains('hidden') && Boolean(document.querySelector('.xref-back-pill:not(.hidden)'))")
+
+    # Click .xref-back-pill -> returns cleanly to origin scrollTop = 0 and hides pill
+    cdp.eval("document.querySelector('.xref-back-pill').click()")
+    wait_for(cdp, "document.getElementById('paperCanvas').scrollTop <= 2 && !document.querySelector('.xref-back-pill:not(.hidden)')")
+
+    # Verify Table, Equation, Section, Reference [2] jumps + Alt+ArrowLeft return
+    cases = [
+        ("表2-1", ".paper-block.paper-type-caption", "表2-1 不同重建算法"),
+        ("式(2-13)", ".paper-block.paper-type-math", "(2-13)"),
+        ("第2.3节", ".paper-block.paper-type-heading", "2.3 多尺度网络结构"),
+        ("2", ".paper-block.paper-type-paragraph", "Wang Y, Chen X"),
+    ]
+    for link_txt, block_sel, target_substr in cases:
+        cdp.eval(f"""(() => {{
+          const link = Array.from(document.querySelectorAll('.paper-block[data-idx="1"] .xref-link'))
+            .find(l => l.textContent.trim() === {json.dumps(link_txt)});
+          if (!link) throw new Error('Missing link: ' + {json.dumps(link_txt)});
+          link.dispatchEvent(new MouseEvent('click', {{ bubbles: true, cancelable: true, button: 0, ctrlKey: true }}));
+        }})()""")
+        wait_for(cdp, "Boolean(document.querySelector('.xref-back-pill:not(.hidden)')) && document.getElementById('paperCanvas').scrollTop > 300")
+        chk = cdp.eval(f"""(() => {{
+          const sc = document.getElementById('paperCanvas');
+          const tgt = Array.from(document.querySelectorAll({json.dumps(block_sel)}))
+            .find(b => b.dataset.idx !== '1' && b.textContent.includes({json.dumps(target_substr)}));
+          if (!tgt) return {{ found: false, inView: false, highlighted: false }};
+          const sr = sc.getBoundingClientRect(), tr = tgt.getBoundingClientRect();
+          return {{ found: true, inView: tr.top >= sr.top - 40 && tr.bottom <= sr.bottom + 40, highlighted: tgt.classList.contains('prop-jump-highlight') }};
+        }})()""")
+        assert chk["found"] and chk["inView"] and chk["highlighted"], f"Jump failed for {link_txt}: {chk}"
+        cdp.eval("window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', altKey: true, bubbles: true, cancelable: true }))")
+        wait_for(cdp, "document.getElementById('paperCanvas').scrollTop <= 2 && !document.querySelector('.xref-back-pill:not(.hidden)')")
+
+    # Verify .tex (\label / \bibitem / autoEqNum) and .docx (blk.tag / caption) index coverage
+    idx_chk = cdp.eval("""(() => {
+      const { buildCrossRefIndex, normalizeRefNum } = window.PaperPaneCrossRefs;
+      const texIdx = buildCrossRefIndex([
+        { type: 'heading', raw: '\\\\section{2.3 Architecture}\\\\label{sec:arch}' },
+        { type: 'image', raw: '\\\\begin{figure}\\\\caption{Fig. 2-4 Overview}\\\\label{fig:ov}\\\\end{figure}' },
+        { type: 'math', raw: '\\\\begin{equation}E=mc^2\\\\label{eq:emc}\\\\end{equation}' },
+        { type: 'paragraph', raw: '\\\\bibitem{smith25} Smith et al., 2025.' },
+      ], [0, 0, 7, 0], 'tex');
+      const docxIdx = buildCrossRefIndex([
+        { type: 'caption', raw: '图２—４ 实测对比' },
+        { type: 'math', raw: 'x+y=z', latex: 'x+y=z', tag: '（2-13）' },
+      ], [], 'docx');
+      return {
+        norm: normalizeRefNum(' ２—４．１ '),
+        texSec: texIdx.byLabel.get('sec:arch')?.idx,
+        texFig: texIdx.byKey.get('fig:2-4')?.idx,
+        texEqNum: texIdx.byKey.get('eq:7')?.idx,
+        texEqLbl: texIdx.byLabel.get('eq:emc')?.idx,
+        texBib: texIdx.byKey.get('bib:smith25')?.idx,
+        docxFig: docxIdx.byKey.get('fig:2-4')?.idx,
+        docxEq: docxIdx.byKey.get('eq:2-13')?.idx,
+      };
+    })()""")
+    assert idx_chk == {
+        "norm": "2-4.1", "texSec": 0, "texFig": 1, "texEqNum": 2, "texEqLbl": 2,
+        "texBib": 3, "docxFig": 0, "docxEq": 1,
+    }, idx_chk
+
+    cdp.eval("window.dispatchEvent(new KeyboardEvent('keyup', { key: 'Control', ctrlKey: false, bubbles: true }))")
+    assert not cdp.eval("document.getElementById('paperSheet').classList.contains('is-xref-mod')")
+    print("CROSS_REF_CTRL_CLICK_E2E_PASSED")
+
+
 def main():
     assert SAMPLE_MD.exists(), f"Missing sample fixture: {SAMPLE_MD}"
     assert EDGE_BIN.exists(), f"Missing browser binary: {EDGE_BIN}"
@@ -2295,6 +2472,7 @@ def main():
         verify_live_selection_context(cdp, work_dir, base_url)
         verify_seamless_hot_reload(cdp, work_dir)
         verify_docx_formula_audit_and_table_math(cdp, work_dir, base_url)
+        verify_cross_ref_ctrl_click(cdp, work_dir)
         verify_real_word_render(base_url, work_dir)
 
         assert len(cdp.errors) == 0, f"Console/JS errors: {cdp.errors}"

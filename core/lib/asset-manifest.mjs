@@ -12,6 +12,7 @@ export const UI_STATIC_FILES = Object.freeze({
   '/tex-parser.js': { file: 'tex-parser.js', type: 'application/javascript; charset=utf-8' },
   '/paper-blocks.js': { file: 'paper-blocks.js', type: 'application/javascript; charset=utf-8' },
   '/paper-editor-ui.js': { file: 'paper-editor-ui.js', type: 'application/javascript; charset=utf-8' },
+  '/cross-refs.js': { file: 'cross-refs.js', type: 'application/javascript; charset=utf-8' },
   '/paper-editor.js': { file: 'paper-editor.js', type: 'application/javascript; charset=utf-8' },
   '/image-lightbox.js': { file: 'image-lightbox.js', type: 'application/javascript; charset=utf-8' },
   '/history-panel.js': { file: 'history-panel.js', type: 'application/javascript; charset=utf-8' },

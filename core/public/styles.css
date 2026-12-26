@@ -2541,3 +2541,59 @@ html.pp-lb-open { overflow: hidden; }
   width: 7px; height: 7px; border-radius: 50%;
   background: #4f46e5; transform: translateY(-50%);
 }
+
+
+/* === Cross-Reference Ctrl+Click Navigation & Return-to-Origin Pill === */
+.xref-link {
+  color: inherit;
+  text-decoration: none;
+  cursor: inherit;
+  border-radius: 3px;
+  transition: color .12s ease, background .12s ease;
+}
+.paper-sheet.is-xref-mod .xref-link:hover {
+  color: var(--wp-accent, #4f46e5);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  background: rgba(79, 70, 229, 0.08);
+  border-radius: 3px;
+  cursor: pointer;
+}
+.xref-back-pill {
+  position: absolute; left: 12px; bottom: 6px; z-index: 26;
+  height: 28px; padding: 0 10px 0 9px; border-radius: 14px;
+  background: var(--wp-glass); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
+  border: 1px solid var(--wp-border-strong); box-shadow: var(--wp-shadow-float);
+  color: var(--wp-text);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei UI", sans-serif;
+  font-size: 11.5px; font-weight: 600; line-height: 1;
+  display: inline-flex; align-items: center; gap: 5px;
+  white-space: nowrap; cursor: pointer; user-select: none;
+  transition: border-color .14s ease, color .14s ease, background .14s ease, transform .14s ease;
+}
+.xref-back-pill:hover {
+  border-color: var(--wp-accent-border);
+  color: var(--wp-accent);
+  background: var(--wp-surface);
+}
+.xref-back-pill:active { transform: translateY(1px); }
+.xref-back-pill:focus-visible { outline: 2px solid var(--wp-accent); outline-offset: 2px; }
+.xref-back-arrow {
+  font-size: 12.5px; font-weight: 700; color: var(--wp-accent); line-height: 1;
+}
+.xref-back-count {
+  min-width: 16px; height: 16px; padding: 0 5px; border-radius: 99px;
+  background: var(--wp-accent-soft); border: 1px solid var(--wp-accent-border);
+  color: var(--wp-accent); font-size: 10px; font-weight: 700; line-height: 14px;
+  display: inline-flex; align-items: center; justify-content: center;
+  font-variant-numeric: tabular-nums;
+}
+.xref-back-kbd {
+  margin-left: 1px; padding: 1px 5px; border-radius: 4px;
+  background: var(--wp-surface-subtle); border: 1px solid var(--wp-border);
+  color: var(--wp-muted); font-family: "Cascadia Mono", Consolas, monospace;
+  font-size: 10px; font-weight: 600; line-height: 1.3;
+}
+@media (max-width: 460px) {
+  .xref-back-kbd { display: none; }
+}
