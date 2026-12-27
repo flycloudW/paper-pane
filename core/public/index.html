@@ -74,6 +74,10 @@
                 <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
                 <span>在桌面 Word 中打开</span>
               </button>
+              <button id="btnPythonEnvSettings" class="more-menu-item" type="button" role="menuitem" title="查看或指定本地 Python 路径（跨全端共享生效）">
+                <svg class="ic ic-sm" viewBox="0 0 24 24"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+                <span>Python 环境设置</span>
+              </button>
             </div>
           </div>
         </div>
@@ -156,6 +160,37 @@
         </div>
       </div>
     </header>
+
+    <section id="pythonEnvBanner" class="py-env-banner hidden" role="alert" aria-live="polite">
+      <div class="py-banner-top">
+        <div class="py-banner-copy">
+          <svg class="ic py-banner-ic py-banner-ic-warn" viewBox="0 0 24 24" aria-hidden="true"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+          <svg class="ic py-banner-ic py-banner-ic-ok" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M8.5 12.2l2.3 2.3 4.7-4.8"/></svg>
+          <div class="py-banner-texts">
+            <div id="pyBannerTitle" class="py-banner-title"></div>
+            <div id="pyBannerDesc" class="py-banner-desc"></div>
+          </div>
+        </div>
+        <div class="py-banner-actions">
+          <button id="btnPyToggleConfig" class="btn btn-danger-soft btn-sm" type="button" aria-expanded="false" aria-controls="pyConfigPanel">指定 Python 路径</button>
+          <button id="btnPyRedetect" class="btn btn-outline btn-sm" type="button">重新检测</button>
+          <button id="btnPyDismiss" class="icon-btn py-banner-close" type="button" title="收起提示" aria-label="收起提示">
+            <svg class="ic" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+          </button>
+        </div>
+      </div>
+      <div id="pyConfigPanel" class="py-config-panel hidden">
+        <div class="py-config-row">
+          <input id="pyPathInput" class="field" type="text" spellcheck="false" autocomplete="off" placeholder="粘贴或输入 python.exe / python3 完整路径（支持带引号）" />
+          <button id="btnPyBrowse" class="btn btn-soft btn-sm" type="button" title="选择本机 Python 可执行文件">选择文件…</button>
+          <input id="pyNativePicker" type="file" hidden />
+          <button id="btnPySavePath" class="btn btn-primary btn-sm" type="button">保存并应用</button>
+          <button id="btnPyClearPath" class="btn btn-outline btn-sm hidden" type="button">恢复自动检测</button>
+        </div>
+        <div id="pyCandidatesRow" class="py-candidates-row hidden"></div>
+        <div id="pyConfigHint" class="py-config-hint hidden" role="status"></div>
+      </div>
+    </section>
 
     <main class="workspace">
       <section id="welcomeView" class="pane-view active welcome-view">
@@ -481,6 +516,7 @@
   <script src="/session-state.js"></script>
   <script src="/agent-models-ui.js"></script>
   <script src="/host-context.js"></script>
+  <script src="/python-env-ui.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>

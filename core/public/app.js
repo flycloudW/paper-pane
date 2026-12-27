@@ -239,6 +239,7 @@
   let formatChecker = null;
   let reviewQueue = null;
   let outlineRail = null;
+  let pythonEnvUi = null;
   let hostWorkspaceRoots = [];
   let knownScanRoots = [];
   let fileFilterExt = 'all';
@@ -565,7 +566,15 @@
           if (!savedOk) return;
         }
       }
-      const data = await api(`/api/file?path=${encodeURIComponent(p)}`);
+      let data;
+      try {
+        data = await api(`/api/file?path=${encodeURIComponent(p)}`);
+      } catch (err) {
+        if (pythonEnvUi && typeof pythonEnvUi.handlePythonError === 'function') {
+          pythonEnvUi.handlePythonError(err, { docxPath: /\.docx$/i.test(p) ? p : '', autoPreview });
+        }
+        throw err;
+      }
       if (mySeq !== fileSessionSeq) return;
     const isDocx = data.docKind === 'docx' || /\.docx$/i.test(data.path);
     let content = data.content || '';
@@ -593,6 +602,7 @@
     const switchingFile = !state.filePath || !isSameFilePath(state.filePath, data.path);
     transientAutoSaveRetries = 0;
     state.filePath = data.path;
+    if (pythonEnvUi) pythonEnvUi.clearPendingRetry();
     state.docKind = isDocx ? 'docx' : (data.docKind || (/\.tex$/i.test(data.path) ? 'tex' : 'md'));
     state.figureTags = {};
     state.figureTagItems = [];
@@ -687,6 +697,7 @@
   async function closeCurrentFile() {
     ++localOpenSeq;
     if (!state.filePath) {
+      if (pythonEnvUi) pythonEnvUi.clearPendingRetry();
       const wpr = $('welcomePathRow');
       if (wpr) wpr.classList.add('hidden');
       setMode('welcome');
@@ -713,6 +724,7 @@
     transientAutoSaveRetries = 0;
     lastConflictDiskHash = '';
     state.filePath = '';
+    if (pythonEnvUi) pythonEnvUi.clearPendingRetry();
     clearPersistedScroll(prevPath);
     state.docKind = 'md';
     state.figureTags = {};
@@ -1250,6 +1262,9 @@
             toast('插件后台正在热更新，稍候自动恢复后请重试本次修改…');
           }
         } else {
+          if (pythonEnvUi && typeof pythonEnvUi.handlePythonError === 'function') {
+            pythonEnvUi.handlePythonError(err, { docxPath: state.docKind === 'docx' ? state.filePath : '', autoPreview: state.mode === 'preview' });
+          }
           toast(`保存 Word 失败: ${err.message}`, true);
         }
       }
@@ -1294,6 +1309,9 @@
       updateMeta();
       toast(`已按「${res.presetName}」排版 ${res.formattedParagraphs || 0} 段 / ${res.formattedTables || 0} 表（原版已自动备份至历史）`);
     } catch (err) {
+      if (pythonEnvUi && typeof pythonEnvUi.handlePythonError === 'function') {
+        pythonEnvUi.handlePythonError(err, { docxPath: state.docKind === 'docx' ? state.filePath : '', autoPreview: state.mode === 'preview' });
+      }
       toast(`套用格式失败: ${err.message}`, true);
     } finally {
       docxPatchBusy = Math.max(0, docxPatchBusy - 1);
@@ -1315,6 +1333,9 @@
       if (paperEditor) paperEditor.applyPreset(getActivePreset());
       toast(`已提取并切换为规范「${res.preset ? res.preset.name : ''}」`);
     } catch (err) {
+      if (pythonEnvUi && typeof pythonEnvUi.handlePythonError === 'function') {
+        pythonEnvUi.handlePythonError(err, { docxPath: state.docKind === 'docx' ? state.filePath : '', autoPreview: state.mode === 'preview' });
+      }
       toast(`提取规范失败: ${err.message}`, true);
     }
   }
@@ -1475,6 +1496,9 @@
       toast(`Word 渲染完成（共 ${res.page_count} 页，${tag}${jumpPageHint}）`);
     } catch (err) {
       if (mySeq !== fileSessionSeq || myRenderSeq !== previewRenderSeq) return;
+      if (pythonEnvUi && typeof pythonEnvUi.handlePythonError === 'function') {
+        pythonEnvUi.handlePythonError(err, { docxPath: state.docKind === 'docx' ? state.filePath : '', autoPreview: state.mode === 'preview' });
+      }
       const box = $('pagesContainer');
       box.innerHTML = '';
       const card = document.createElement('div');
@@ -1535,6 +1559,9 @@
       updateMeta();
       toast(openInWord ? `已在 Word 打开 ${baseName(res.docx_path)}` : `已导出 ${res.docx_path}`);
     } catch (err) {
+      if (pythonEnvUi && typeof pythonEnvUi.handlePythonError === 'function') {
+        pythonEnvUi.handlePythonError(err, { docxPath: state.docKind === 'docx' ? state.filePath : '', autoPreview: state.mode === 'preview' });
+      }
       toast(`导出失败: ${err.message}`, true);
     }
   }
@@ -2062,9 +2089,9 @@
       fp.textContent = `${f.path} · ${d}`;
       div.appendChild(fn);
       div.appendChild(fp);
-      div.onclick = async () => {
+      div.onclick = () => {
         $('fileModal').classList.add('hidden');
-        await openFile(f.path, false);
+        openFile(f.path, false).catch((e) => toast(e.message, true));
       };
       list.appendChild(div);
     }
@@ -2323,6 +2350,12 @@
     $('btnExportDocx').onclick = () => { closeMoreMenu(); doExport(false); };
     if ($('btnExportTex')) $('btnExportTex').onclick = () => { closeMoreMenu(); doExportTex(); };
     $('btnOpenWord').onclick = () => { closeMoreMenu(); doExport(true); };
+    if ($('btnPythonEnvSettings')) {
+      $('btnPythonEnvSettings').onclick = () => {
+        closeMoreMenu();
+        if (pythonEnvUi) pythonEnvUi.openSettings();
+      };
+    }
     if ($('btnMoreMenu')) {
       $('btnMoreMenu').onclick = (e) => {
         e.stopPropagation();
@@ -3935,6 +3968,20 @@
           syncExternalChanges();
         } catch {}
       });
+      es.addEventListener('capabilities-updated', (ev) => {
+        try {
+          const payload = JSON.parse(ev.data || '{}');
+          if (payload && payload.capabilities && typeof payload.capabilities === 'object') {
+            state.capabilities = payload.capabilities;
+            if (pythonEnvUi) {
+              if (state.filePath && payload.capabilities.python && payload.capabilities.lxml) {
+                pythonEnvUi.clearPendingRetry();
+              }
+              pythonEnvUi.syncFromCapabilities(state.capabilities);
+            }
+          }
+        } catch {}
+      });
     } catch {}
   }
 
@@ -4384,6 +4431,27 @@
         onClearStale: () => clearStaleProposalsForCurrentFile(),
       });
     }
+    if (window.PaperPanePythonEnvUI && typeof window.PaperPanePythonEnvUI.createPythonEnvUi === 'function') {
+      pythonEnvUi = window.PaperPanePythonEnvUI.createPythonEnvUi({
+        getEl: $,
+        api,
+        toast,
+        getCapabilities: () => state.capabilities,
+        setCapabilities: (caps) => { state.capabilities = caps || null; },
+        getCurrentFile: () => state.filePath,
+        retryOpenDocx: async (p, autoPrev) => {
+          if (state.docKind === 'docx' && isSameFilePath(state.filePath, p) && paperEditor) {
+            if (typeof paperEditor.flushActiveCommit === 'function') {
+              await paperEditor.flushActiveCommit();
+            } else if (typeof paperEditor.isEditing === 'function' && paperEditor.isEditing()) {
+              paperEditor.commitActive(false);
+            }
+            await docxPatchChain.catch(() => {});
+          }
+          return openFile(p, Boolean(autoPrev), { restoreSavedScroll: true, skipUnboundConfirm: true });
+        },
+      });
+    }
     bindEvents();
     bindDragAndDrop();
     bindGlobalPasteOpen();
@@ -4448,6 +4516,7 @@
       }
       state.presets = boot.presets || [];
       state.capabilities = boot.capabilities || null;
+      if (pythonEnvUi) pythonEnvUi.syncFromCapabilities(state.capabilities);
       state.agentDispatch = boot.agentDispatch || { agyAgentApi: false, proposalCliPath: '' };
       const savedLocalModel = getSavedAgentModelId();
       const bootSelectedModel = String((state.agentDispatch && state.agentDispatch.selectedModel) || '').trim();
@@ -4471,7 +4540,14 @@
       const skipRestoreLast = noRestoreLastFile || Boolean(codexInit.noRestoreLast);
       const targetFile = queryFile || (skipRestoreLast ? '' : ((boot.state && boot.state.lastFile) || boot.initialFile || ''));
       if (targetFile) {
-        await openFile(targetFile, false, { restoreSavedScroll: true }).catch(() => { syncDocxUiBar(); setMode('welcome'); loadRecentFiles(); });
+        await openFile(targetFile, false, { restoreSavedScroll: true }).catch((err) => {
+          syncDocxUiBar();
+          setMode('welcome');
+          loadRecentFiles();
+          if (pythonEnvUi && typeof pythonEnvUi.handlePythonError === 'function') {
+            pythonEnvUi.handlePythonError(err, { docxPath: /\.docx$/i.test(targetFile) ? targetFile : '', autoPreview: false });
+          }
+        });
       } else {
         syncDocxUiBar();
         setMode('welcome');

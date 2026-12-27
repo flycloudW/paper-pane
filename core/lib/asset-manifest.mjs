@@ -22,6 +22,7 @@ export const UI_STATIC_FILES = Object.freeze({
   '/session-state.js': { file: 'session-state.js', type: 'application/javascript; charset=utf-8' },
   '/agent-models-ui.js': { file: 'agent-models-ui.js', type: 'application/javascript; charset=utf-8' },
   '/host-context.js': { file: 'host-context.js', type: 'application/javascript; charset=utf-8' },
+  '/python-env-ui.js': { file: 'python-env-ui.js', type: 'application/javascript; charset=utf-8' },
   '/app.js': { file: 'app.js', type: 'application/javascript; charset=utf-8' },
 });
 

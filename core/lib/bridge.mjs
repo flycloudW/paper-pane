@@ -2,13 +2,14 @@ import { createHash } from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import {
   copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync,
-  readFileSync, rmSync, statSync,
+  readFileSync, realpathSync, rmSync, statSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
 import {
-  CORE_DIR, ENGINE_DIR, atomicWriteFileSync, detectCapabilities, detectPython,
-  openFileWithSystem, resolveDataDir, resolveDataPaths,
+  CORE_DIR, ENGINE_DIR, atomicWriteFileSync, canonicalPythonKey, detectCapabilities,
+  detectPython, invalidatePythonCache, openFileWithSystem, probePythonCandidate,
+  resolveDataDir, resolveDataPaths, validatePythonExecutablePath,
 } from './env.mjs';
 import { cleanAssetRelPath, isDocxPath, withFileLock } from './figure-tags.mjs';
 
@@ -159,21 +160,77 @@ export function resolveResourceCandidate(baseDir, rel) {
   return resolve(baseDir, rel);
 }
 
+function cleanPythonPathInput(raw) {
+  if (typeof raw !== 'string') return '';
+  let s = raw.trim();
+  if (s.length >= 2 && ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'")))) {
+    s = s.slice(1, -1).trim();
+  }
+  return s;
+}
+
+function normalizePathKey(p) {
+  return canonicalPythonKey(p);
+}
+
 export function createBridge({ dataDir = '', pythonOverride = '', renderBackend = '' } = {}) {
   const paths = resolveDataPaths(resolveDataDir(dataDir));
   const preferredBackend = String(renderBackend || process.env.MD_WORD_PREVIEW_RENDER_BACKEND || 'auto').trim();
   let cachedCaps = null;
+  let lastStateStamp = null;
+  let lastObservedPythonPath = '';
   let renderChain = Promise.resolve();
 
+  function readStateStamp() {
+    try {
+      if (!existsSync(paths.statePath)) return 'missing';
+      const st = statSync(paths.statePath);
+      return `${st.mtimeMs}:${st.size}`;
+    } catch {
+      return 'missing';
+    }
+  }
+
+  function syncStatePythonWatcher() {
+    const stamp = readStateStamp();
+    if (lastStateStamp === null) {
+      lastStateStamp = stamp;
+      lastObservedPythonPath = loadState().pythonPath || '';
+      return false;
+    }
+    if (stamp === lastStateStamp) return false;
+    lastStateStamp = stamp;
+    const curPy = loadState().pythonPath || '';
+    if (curPy !== lastObservedPythonPath) {
+      lastObservedPythonPath = curPy;
+      cachedCaps = null;
+      invalidatePythonCache();
+      return true;
+    }
+    return false;
+  }
+
   function getCapabilities(refresh = false) {
-    if (!cachedCaps || refresh) cachedCaps = detectCapabilities(pythonOverride);
+    const stateChanged = syncStatePythonWatcher();
+    if (!cachedCaps || refresh || stateChanged) {
+      if (refresh || stateChanged) invalidatePythonCache();
+      cachedCaps = detectCapabilities(pythonOverride, {
+        dataDir: paths.dataDir,
+        statePath: paths.statePath,
+        forceRefresh: Boolean(refresh),
+      });
+    }
     return cachedCaps;
   }
 
   function runPython(scriptName, args = [], stdinData = '', timeoutMs = 150000) {
-    const py = detectPython(pythonOverride);
+    syncStatePythonWatcher();
+    const py = detectPython(pythonOverride, { dataDir: paths.dataDir, statePath: paths.statePath });
     if (!py.ok) {
-      return Promise.reject(new Error('未检测到可用 Python 环境，可设置环境变量 MD_WORD_PREVIEW_PYTHON 指定路径'));
+      return Promise.reject(Object.assign(
+        new Error('未检测到可用 Python 环境，请在顶部提示条指定 Python 路径或设置环境变量 MD_WORD_PREVIEW_PYTHON'),
+        { code: 'PYTHON_MISSING', statusCode: 503 },
+      ));
     }
     return new Promise((resolvePromise, rejectPromise) => {
       const scriptPath = join(ENGINE_DIR, scriptName);
@@ -219,6 +276,12 @@ export function createBridge({ dataDir = '', pythonOverride = '', renderBackend 
               return rejectPromise(e);
             }
           } catch {}
+          if (/No module named ['"]lxml['"]/i.test(stderr)) {
+            return rejectPromise(Object.assign(
+              new Error('当前 Python 环境缺少 lxml 依赖，无法解析或编辑 Word (.docx) 文档。请在顶部提示条切换含 lxml 的 Python 路径，或执行 pip install lxml。'),
+              { code: 'PYTHON_LXML_MISSING', statusCode: 503 },
+            ));
+          }
           return rejectPromise(new Error(stderr || stdout || `python exited with ${code}`));
         }
         try {
@@ -232,15 +295,15 @@ export function createBridge({ dataDir = '', pythonOverride = '', renderBackend 
     });
   }
 
-  async function ensureInit() {
+  async function ensureInit({ caps = null } = {}) {
     mkdirSync(paths.presetsDir, { recursive: true });
     mkdirSync(paths.cacheDir, { recursive: true });
     for (const preset of BUILTIN_JSON_SPECS) {
       const jp = join(paths.presetsDir, `${preset.id}.json`);
       if (!existsSync(jp)) atomicWriteFileSync(jp, JSON.stringify(preset, null, 2), 'utf8');
     }
-    const caps = getCapabilities(true);
-    if (caps.python && caps.pandoc && caps.lxml) {
+    const resolvedCaps = caps || getCapabilities(true);
+    if (resolvedCaps.python && resolvedCaps.pandoc && resolvedCaps.lxml) {
       try {
         await runPython('format_builder.py', ['init-presets', paths.presetsDir]);
       } catch (err) {
@@ -256,12 +319,14 @@ export function createBridge({ dataDir = '', pythonOverride = '', renderBackend 
       scanRoots: defaultScanRoots(),
       autoRefresh: true,
       dpi: 150,
+      pythonPath: '',
     };
     try {
       if (!existsSync(paths.statePath)) return fallback;
       const parsed = JSON.parse(readFileSync(paths.statePath, 'utf8'));
       const merged = { ...fallback, ...(parsed && typeof parsed === 'object' ? parsed : {}) };
       if (!Array.isArray(merged.scanRoots)) merged.scanRoots = fallback.scanRoots;
+      if (typeof merged.pythonPath !== 'string') merged.pythonPath = '';
       return merged;
     } catch {
       return fallback;
@@ -276,8 +341,19 @@ export function createBridge({ dataDir = '', pythonOverride = '', renderBackend 
     if (Array.isArray(src.scanRoots)) cleanPatch.scanRoots = src.scanRoots.filter((s) => typeof s === 'string' && s.trim()).slice(0, 12);
     if (typeof src.autoRefresh === 'boolean') cleanPatch.autoRefresh = src.autoRefresh;
     if (Number.isFinite(Number(src.dpi))) cleanPatch.dpi = Math.max(72, Math.min(600, Math.round(Number(src.dpi))));
+    if (typeof src.pythonPath === 'string') {
+      if (src.pythonPath.includes('\0')) {
+        throw Object.assign(new Error('pythonPath 不能包含空字节'), { statusCode: 400 });
+      }
+      const cleanedPy = cleanPythonPathInput(src.pythonPath);
+      if (cleanedPy.length > 1024) {
+        throw Object.assign(new Error('pythonPath 长度不能超过 1024 个字符'), { statusCode: 400 });
+      }
+      cleanPatch.pythonPath = cleanedPy;
+    }
     return withFileLock(paths.statePath, () => {
       const cur = loadState();
+      const prevPy = typeof cur.pythonPath === 'string' ? cur.pythonPath : '';
       const next = { ...cur, ...cleanPatch };
       if (typeof cleanPatch.lastFile === 'string' && cleanPatch.lastFile.trim()) {
         const dir = dirname(resolve(cleanPatch.lastFile));
@@ -285,8 +361,78 @@ export function createBridge({ dataDir = '', pythonOverride = '', renderBackend 
         next.recentDirs = [dir, ...prevDirs.filter((d) => d && d.toLowerCase() !== dir.toLowerCase())].slice(0, 16);
       }
       atomicWriteFileSync(paths.statePath, JSON.stringify(next, null, 2), 'utf8');
+      const nextPy = typeof next.pythonPath === 'string' ? next.pythonPath : '';
+      const pyChanged = (Object.prototype.hasOwnProperty.call(cleanPatch, 'pythonPath') && cleanPatch.pythonPath !== prevPy)
+        || (lastStateStamp !== null && nextPy !== lastObservedPythonPath);
+      lastStateStamp = readStateStamp();
+      lastObservedPythonPath = nextPy;
+      if (pyChanged) {
+        invalidatePythonCache();
+        cachedCaps = null;
+      }
       return next;
     });
+  }
+
+  function configurePythonPath({ pythonPath, action = '' } = {}) {
+    const rawAction = action === undefined || action === null ? '' : action;
+    if (typeof rawAction !== 'string') {
+      throw Object.assign(new Error(`不支持的操作类型: ${action}`), { statusCode: 400 });
+    }
+    const act = rawAction.trim().toLowerCase();
+    if (act !== '' && act !== 'set' && act !== 'redetect' && act !== 'clear') {
+      throw Object.assign(new Error(`不支持的操作类型: ${action}`), { statusCode: 400 });
+    }
+    if (act === 'redetect' || (pythonPath === undefined && !act)) {
+      invalidatePythonCache();
+      const capabilities = getCapabilities(true);
+      return { ok: true, capabilities, state: loadState() };
+    }
+    if (act === 'clear') {
+      const state = saveState({ pythonPath: '' });
+      invalidatePythonCache();
+      const capabilities = getCapabilities(true);
+      return { ok: true, cleared: true, capabilities, state };
+    }
+    if (typeof pythonPath !== 'string') {
+      throw Object.assign(new Error('pythonPath 必须为字符串'), { statusCode: 400 });
+    }
+    if (pythonPath.includes('\0') || /[\r\n]/.test(pythonPath)) {
+      throw Object.assign(new Error('Python 路径不能包含空字节或换行符'), { statusCode: 400 });
+    }
+    if (pythonPath.length > 1024) {
+      throw Object.assign(new Error('pythonPath 长度不能超过 1024 个字符'), { statusCode: 400 });
+    }
+    const cleaned = cleanPythonPathInput(pythonPath);
+    if (cleaned === '') {
+      const state = saveState({ pythonPath: '' });
+      invalidatePythonCache();
+      const capabilities = getCapabilities(true);
+      return { ok: true, cleared: true, capabilities, state };
+    }
+    let dataDirReal = resolve(paths.dataDir);
+    try { dataDirReal = realpathSync(paths.dataDir); } catch {}
+    const v = validatePythonExecutablePath(cleaned, {
+      dataDir: paths.dataDir,
+      dataDirReal,
+      requireExists: true,
+    });
+    if (!v.ok) {
+      throw Object.assign(new Error(v.error), { statusCode: 400 });
+    }
+    const abs = v.abs;
+    const probe = probePythonCandidate(abs, []);
+    if (!probe || !probe.ok) {
+      throw Object.assign(new Error(`指定的 Python 无法正常运行或不是有效的 Python 3 解释器: ${abs}`), { statusCode: 400 });
+    }
+    const state = saveState({ pythonPath: abs });
+    invalidatePythonCache();
+    const capabilities = getCapabilities(true);
+    const overriddenByEnv = Boolean(
+      capabilities.pythonLockedByEnv
+      && normalizePathKey(capabilities.pythonExecutable) !== normalizePathKey(probe.executable),
+    );
+    return { ok: true, pythonPath: abs, probe, capabilities, state, overriddenByEnv };
   }
 
   function listPresets() {
@@ -812,7 +958,7 @@ export function createBridge({ dataDir = '', pythonOverride = '', renderBackend 
   }
 
   return {
-    paths, getCapabilities, runPython, ensureInit, loadState, saveState,
+    paths, getCapabilities, configurePythonPath, runPython, ensureInit, loadState, saveState,
     listPresets, saveSpecPreset, importDocxPreset, importLatexPreset, deletePreset,
     scanMarkdownFiles, renderWithCache, exportDocxFile, exportTexFile, resolveDroppedTarget,
   };

@@ -2874,3 +2874,367 @@ html.pp-lb-open { overflow: hidden; }
 @media (max-width: 460px) {
   .xref-back-kbd { display: none; }
 }
+
+
+/* === Python Environment Fallback Banner & Shared Path Config === */
+.py-env-banner {
+  flex-shrink: 0;
+  margin: 6px 10px 0;
+  padding: 8px 11px;
+  border-radius: 9px;
+  border: 1px solid var(--wp-danger-border);
+  border-left: 3px solid var(--wp-danger);
+  background: var(--wp-danger-soft);
+  color: var(--wp-text);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  box-shadow: var(--wp-shadow-sm);
+}
+.py-env-banner.is-ok {
+  border-color: var(--wp-accent-border);
+  border-left-color: var(--wp-accent);
+  background: var(--wp-accent-soft);
+}
+.py-banner-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.py-banner-copy {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  flex: 1 1 240px;
+  min-width: 0;
+}
+.py-banner-ic {
+  width: 15px;
+  height: 15px;
+  margin-top: 2px;
+  color: var(--wp-danger);
+  flex-shrink: 0;
+}
+.py-banner-ic-ok { display: none; }
+.py-env-banner.is-ok .py-banner-ic-warn { display: none; }
+.py-env-banner.is-ok .py-banner-ic-ok {
+  display: inline-block;
+  color: var(--wp-accent);
+}
+.py-banner-texts {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+.py-banner-title {
+  font-size: 12.5px;
+  font-weight: 700;
+  line-height: 1.35;
+  color: var(--wp-danger);
+}
+.py-env-banner.is-ok .py-banner-title {
+  color: var(--wp-text);
+}
+.py-banner-desc {
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--wp-text);
+  word-break: break-word;
+}
+.py-banner-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  flex-shrink: 0;
+}
+.btn-danger-soft {
+  background: var(--wp-surface);
+  border-color: var(--wp-danger-border);
+  color: var(--wp-danger);
+  font-weight: 600;
+}
+.btn-danger-soft:hover {
+  background: var(--wp-danger-solid);
+  border-color: var(--wp-danger-solid);
+  color: #ffffff;
+}
+.py-env-banner.is-ok .btn-danger-soft {
+  background: var(--wp-surface);
+  border-color: var(--wp-accent-border);
+  color: var(--wp-accent);
+}
+.py-env-banner.is-ok .btn-danger-soft:hover {
+  background: var(--wp-accent-solid);
+  border-color: var(--wp-accent-solid);
+  color: #ffffff;
+}
+.py-banner-close {
+  color: var(--wp-text-secondary);
+}
+.py-banner-close:hover {
+  background: var(--wp-surface-hover);
+  color: var(--wp-text);
+}
+.py-config-panel {
+  padding-top: 8px;
+  border-top: 1px solid var(--wp-danger-border);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.py-env-banner.is-ok .py-config-panel {
+  border-top-color: var(--wp-accent-border);
+}
+.py-config-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.py-config-row > .field {
+  flex: 1 1 220px;
+  min-width: 160px;
+  height: 28px;
+  background: var(--wp-surface);
+  font-family: "Cascadia Mono", Consolas, monospace;
+  font-size: 11.5px;
+}
+.py-candidates-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.py-candidates-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--wp-text-secondary);
+  white-space: nowrap;
+}
+.py-cand-chip {
+  height: 24px;
+  max-width: 100%;
+  padding: 0 9px;
+  border-radius: 99px;
+  border: 1px solid var(--wp-border-strong);
+  background: var(--wp-surface);
+  color: var(--wp-text);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  transition: background .12s, border-color .12s, color .12s;
+}
+.py-cand-chip:hover {
+  background: var(--wp-surface-hover);
+  border-color: var(--wp-accent-border);
+  color: var(--wp-accent);
+}
+.py-cand-chip.is-selected {
+  background: var(--wp-accent-soft);
+  border-color: var(--wp-accent-border);
+  color: var(--wp-accent);
+  font-weight: 600;
+}
+.py-cand-chip:disabled,
+.py-env-banner button:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+.btn-danger-soft:focus-visible,
+.py-banner-close:focus-visible,
+.py-cand-chip:focus-visible {
+  outline: 2px solid var(--wp-accent);
+  outline-offset: 1px;
+}
+.py-config-hint {
+  font-size: 11.5px;
+  line-height: 1.5;
+  padding: 6px 9px;
+  border-radius: 6px;
+  background: var(--wp-surface);
+  border: 1px solid var(--wp-border);
+  color: var(--wp-text-secondary);
+  word-break: break-word;
+}
+.py-config-hint.is-error {
+  border-color: var(--wp-danger-border);
+  color: var(--wp-danger);
+  font-weight: 600;
+}
+.py-config-hint.is-warn {
+  border-color: var(--wp-amber-border);
+  background: var(--wp-amber-soft);
+  color: var(--wp-amber);
+  font-weight: 500;
+}
+.py-config-hint.is-ok {
+  border-color: rgba(22, 121, 79, 0.34);
+  background: rgba(22, 121, 79, 0.09);
+  color: #16794f;
+  font-weight: 500;
+}
+@media (max-width: 520px) {
+  .py-env-banner { margin: 5px 6px 0; padding: 7px 8px; }
+  .py-banner-actions { width: 100%; justify-content: flex-start; }
+  .py-banner-close { margin-left: auto; }
+  .py-config-row > .field { flex: 1 1 100%; min-width: 0; }
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .py-env-banner {
+    background: rgba(248, 113, 113, 0.13);
+    border-color: rgba(248, 113, 113, 0.42);
+    color: #f4f4f5;
+  }
+  :root:not([data-theme="light"]) .py-env-banner.is-ok {
+    background: rgba(129, 140, 248, 0.14);
+    border-color: rgba(129, 140, 248, 0.38);
+  }
+  :root:not([data-theme="light"]) .py-banner-desc { color: #e4e4e7; }
+  :root:not([data-theme="light"]) .btn-danger-soft {
+    background: rgba(30, 32, 37, 0.92);
+    border-color: rgba(248, 113, 113, 0.48);
+    color: #fca5a5;
+  }
+  :root:not([data-theme="light"]) .btn-danger-soft:hover {
+    background: #dc2626;
+    border-color: #dc2626;
+    color: #ffffff;
+  }
+  :root:not([data-theme="light"]) .py-env-banner.is-ok .btn-danger-soft {
+    background: rgba(30, 32, 37, 0.92);
+    border-color: rgba(129, 140, 248, 0.46);
+    color: #a5b4fc;
+  }
+  :root:not([data-theme="light"]) .py-config-row > .field {
+    background: #16171a;
+    border-color: #3b404c;
+    color: #f4f4f5;
+  }
+  :root:not([data-theme="light"]) .py-cand-chip {
+    background: #1e2025;
+    border-color: #3b404c;
+    color: #e4e4e7;
+  }
+  :root:not([data-theme="light"]) .py-cand-chip.is-selected {
+    background: rgba(129, 140, 248, 0.22);
+    border-color: rgba(129, 140, 248, 0.50);
+    color: #c7d2fe;
+  }
+  :root:not([data-theme="light"]) .py-config-hint {
+    background: #1e2025;
+    border-color: #3b404c;
+    color: #d4d4d8;
+  }
+  :root:not([data-theme="light"]) .py-config-hint.is-error {
+    background: rgba(127, 29, 29, 0.26);
+    border-color: rgba(248, 113, 113, 0.48);
+    color: #fca5a5;
+  }
+  :root:not([data-theme="light"]) .py-config-hint.is-warn {
+    background: rgba(240, 180, 90, 0.14);
+    border-color: rgba(240, 180, 90, 0.38);
+    color: #fcd34d;
+  }
+  :root:not([data-theme="light"]) .py-config-hint.is-ok {
+    background: rgba(16, 185, 129, 0.14);
+    border-color: rgba(52, 211, 153, 0.40);
+    color: #6ee7b7;
+  }
+}
+:root[data-theme="dark"] .py-env-banner,
+body.vscode-dark .py-env-banner,
+body.vscode-high-contrast .py-env-banner {
+  background: rgba(248, 113, 113, 0.13);
+  border-color: rgba(248, 113, 113, 0.42);
+  color: #f4f4f5;
+}
+:root[data-theme="dark"] .py-env-banner.is-ok,
+body.vscode-dark .py-env-banner.is-ok,
+body.vscode-high-contrast .py-env-banner.is-ok {
+  background: rgba(129, 140, 248, 0.14);
+  border-color: rgba(129, 140, 248, 0.38);
+}
+:root[data-theme="dark"] .py-banner-desc,
+body.vscode-dark .py-banner-desc,
+body.vscode-high-contrast .py-banner-desc { color: #e4e4e7; }
+:root[data-theme="dark"] .btn-danger-soft,
+body.vscode-dark .btn-danger-soft,
+body.vscode-high-contrast .btn-danger-soft {
+  background: rgba(30, 32, 37, 0.92);
+  border-color: rgba(248, 113, 113, 0.48);
+  color: #fca5a5;
+}
+:root[data-theme="dark"] .btn-danger-soft:hover,
+body.vscode-dark .btn-danger-soft:hover,
+body.vscode-high-contrast .btn-danger-soft:hover {
+  background: #dc2626;
+  border-color: #dc2626;
+  color: #ffffff;
+}
+:root[data-theme="dark"] .py-env-banner.is-ok .btn-danger-soft,
+body.vscode-dark .py-env-banner.is-ok .btn-danger-soft,
+body.vscode-high-contrast .py-env-banner.is-ok .btn-danger-soft {
+  background: rgba(30, 32, 37, 0.92);
+  border-color: rgba(129, 140, 248, 0.46);
+  color: #a5b4fc;
+}
+:root[data-theme="dark"] .py-config-row > .field,
+body.vscode-dark .py-config-row > .field,
+body.vscode-high-contrast .py-config-row > .field {
+  background: #16171a;
+  border-color: #3b404c;
+  color: #f4f4f5;
+}
+:root[data-theme="dark"] .py-cand-chip,
+body.vscode-dark .py-cand-chip,
+body.vscode-high-contrast .py-cand-chip {
+  background: #1e2025;
+  border-color: #3b404c;
+  color: #e4e4e7;
+}
+:root[data-theme="dark"] .py-cand-chip.is-selected,
+body.vscode-dark .py-cand-chip.is-selected,
+body.vscode-high-contrast .py-cand-chip.is-selected {
+  background: rgba(129, 140, 248, 0.22);
+  border-color: rgba(129, 140, 248, 0.50);
+  color: #c7d2fe;
+}
+:root[data-theme="dark"] .py-config-hint,
+body.vscode-dark .py-config-hint,
+body.vscode-high-contrast .py-config-hint {
+  background: #1e2025;
+  border-color: #3b404c;
+  color: #d4d4d8;
+}
+:root[data-theme="dark"] .py-config-hint.is-error,
+body.vscode-dark .py-config-hint.is-error,
+body.vscode-high-contrast .py-config-hint.is-error {
+  background: rgba(127, 29, 29, 0.26);
+  border-color: rgba(248, 113, 113, 0.48);
+  color: #fca5a5;
+}
+:root[data-theme="dark"] .py-config-hint.is-warn,
+body.vscode-dark .py-config-hint.is-warn,
+body.vscode-high-contrast .py-config-hint.is-warn {
+  background: rgba(240, 180, 90, 0.14);
+  border-color: rgba(240, 180, 90, 0.38);
+  color: #fcd34d;
+}
+:root[data-theme="dark"] .py-config-hint.is-ok,
+body.vscode-dark .py-config-hint.is-ok,
+body.vscode-high-contrast .py-config-hint.is-ok {
+  background: rgba(16, 185, 129, 0.14);
+  border-color: rgba(52, 211, 153, 0.40);
+  color: #6ee7b7;
+}

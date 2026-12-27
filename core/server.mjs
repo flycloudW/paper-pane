@@ -662,6 +662,23 @@ export async function startServer(options = {}) {
       return sendJson(res, 200, { ok: true, capabilities: bridge.getCapabilities(true) });
     }
 
+    if (method === 'POST' && p === '/api/python/configure') {
+      const body = await readJson(req);
+      if (body !== null && (typeof body !== 'object' || Array.isArray(body))) {
+        return sendJson(res, 400, { ok: false, error: '请求体必须为 JSON 对象' });
+      }
+      const out = bridge.configurePythonPath(body || {});
+      if (out.capabilities && out.capabilities.python && out.capabilities.pandoc && out.capabilities.lxml) {
+        bridge.ensureInit({ caps: out.capabilities }).catch(() => {});
+      }
+      broadcast('capabilities-updated', {
+        capabilities: out.capabilities,
+        pythonPath: (out.state && out.state.pythonPath) || '',
+        ts: Date.now(),
+      });
+      return sendJson(res, 200, out);
+    }
+
     if (method === 'GET' && p === '/api/context') {
       const live = activeContextStore.get();
       if (live) {
@@ -1030,7 +1047,11 @@ export async function startServer(options = {}) {
         }
         return sendJson(res, 200, payload);
       } catch (err) {
-        return sendJson(res, 400, { ok: false, error: err.message || String(err) });
+        return sendJson(res, err.statusCode || 400, {
+          ok: false,
+          error: err.message || String(err),
+          ...(err && err.code ? { code: err.code } : {}),
+        });
       }
     }
 
@@ -1706,7 +1727,33 @@ export async function startServer(options = {}) {
     }
 
     if (method === 'POST' && p === '/api/state') {
-      return sendJson(res, 200, { ok: true, state: bridge.saveState(await readJson(req)) });
+      const body = await readJson(req);
+      if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        return sendJson(res, 400, { ok: false, error: '请求体必须为 JSON 对象' });
+      }
+      if (Object.prototype.hasOwnProperty.call(body, 'pythonPath')) {
+        const rawPy = body.pythonPath;
+        if (typeof rawPy !== 'string') {
+          return sendJson(res, 400, { ok: false, error: 'pythonPath 必须为字符串' });
+        }
+        const trimmedPy = rawPy.trim();
+        const cfg = bridge.configurePythonPath(
+          trimmedPy === '' ? { action: 'clear', pythonPath: '' } : { pythonPath: rawPy },
+        );
+        if (cfg.capabilities && cfg.capabilities.python && cfg.capabilities.pandoc && cfg.capabilities.lxml) {
+          bridge.ensureInit({ caps: cfg.capabilities }).catch(() => {});
+        }
+        broadcast('capabilities-updated', {
+          capabilities: cfg.capabilities,
+          pythonPath: (cfg.state && cfg.state.pythonPath) || '',
+          ts: Date.now(),
+        });
+        const rest = { ...body };
+        delete rest.pythonPath;
+        const state = Object.keys(rest).length ? bridge.saveState(rest) : cfg.state;
+        return sendJson(res, 200, { ok: true, state });
+      }
+      return sendJson(res, 200, { ok: true, state: bridge.saveState(body) });
     }
 
     return sendJson(res, 404, { ok: false, error: `Unknown API: ${p}` });
@@ -1784,7 +1831,11 @@ export async function startServer(options = {}) {
       }
       return sendJson(res, 404, { ok: false, error: 'Not Found' });
     } catch (err) {
-      return sendJson(res, err.statusCode || 500, { ok: false, error: err.message || String(err) });
+      return sendJson(res, err.statusCode || 500, {
+        ok: false,
+        error: err.message || String(err),
+        ...(err && err.code ? { code: err.code } : {}),
+      });
     }
   });
 

@@ -3322,6 +3322,113 @@ async function testDocxTableMathAndFormulaAudit(root) {
   console.log('PASS [24] DOCX table cell OMML HTML + inline/display formula audit proposals & offline OMML accept');
 }
 
+async function testPythonSmartProbeAndFallbackApi(root) {
+  const unitRun = spawnSync(process.execPath, ['--test', join(REPO, 'tests', 'python_smart_probe.test.mjs')], {
+    encoding: 'utf8',
+    timeout: 30000,
+    windowsHide: true,
+    env: { ...process.env, MD_WORD_PREVIEW_TEST_TMP: root },
+  });
+  assert.equal(unitRun.status, 0, `python_smart_probe.test.mjs failed:\n${unitRun.stdout}\n${unitRun.stderr}`);
+
+  const { buildCodexAppShellHtml } = await import('../mcp/codex-app-shell.mjs');
+  const shellHtml = buildCodexAppShellHtml({ surface: 'file' });
+  assert.ok(shellHtml.includes('data-inlined="/python-env-ui.js"') && shellHtml.includes('id="pythonEnvBanner"'), 'Codex shell missing inlined python-env-ui.js or banner');
+
+  const realPy = detectPython();
+  const dataDir = join(root, 'py_probe_data');
+  const workDir = join(root, 'py_probe_work');
+  const stubDir = join(root, 'fake_bin', 'Microsoft', 'WindowsApps');
+  mkdirSync(dataDir, { recursive: true });
+  mkdirSync(workDir, { recursive: true });
+  mkdirSync(stubDir, { recursive: true });
+  writeFileSync(join(stubDir, 'python.exe'), '', 'utf8');
+  const sampleDocx = join(workDir, 'probe_sample.docx');
+  writeFileSync(sampleDocx, readFileSync(join(REPO, 'tests', 'fixtures', 'sample_paper.docx')));
+
+  const tok = 'py-probe-tok-999';
+  const childEnv = { ...process.env, MD_WORD_PREVIEW_DATA_DIR: dataDir, MD_WORD_PREVIEW_NO_AUTO_PYTHON: '1', PATH: stubDir };
+  delete childEnv.MD_WORD_PREVIEW_PYTHON;
+  delete childEnv.Path;
+  const child = spawn(process.execPath, [
+    join(REPO, 'core', 'server.mjs'), '--host', '127.0.0.1', '--port', '0',
+    '--mode', 'test', '--token', tok, '--data-dir', dataDir, '--no-registry',
+  ], { env: childEnv, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+
+  let baseUrl = '';
+  let stderrBuf = '';
+  child.stderr.on('data', (c) => { stderrBuf += c.toString('utf8'); });
+  try {
+    baseUrl = await new Promise((resolveUrl, rejectUrl) => {
+      let buf = '';
+      const timer = setTimeout(() => rejectUrl(new Error(`Probe server startup timeout: ${stderrBuf}`)), 12000);
+      child.stdout.on('data', (c) => {
+        buf += c.toString('utf8');
+        const m = buf.match(/listening on (http:\/\/127\.0\.0\.1:\d+)/);
+        if (m) { clearTimeout(timer); resolveUrl(m[1]); }
+      });
+      child.once('exit', (code) => { clearTimeout(timer); rejectUrl(new Error(`Probe server exited ${code}: ${stderrBuf}`)); });
+    });
+
+    const hdr = { 'X-Sidecar-Token': tok, 'Content-Type': 'application/json' };
+    const boot = await (await fetch(`${baseUrl}/api/bootstrap`, { headers: { 'X-Sidecar-Token': tok } })).json();
+    assert.equal(boot.capabilities.python, false, JSON.stringify(boot.capabilities));
+    assert.equal(boot.capabilities.pythonIssue, 'missing_python', JSON.stringify(boot.capabilities));
+
+    const rDocFail = await fetch(`${baseUrl}/api/file?path=${encodeURIComponent(sampleDocx)}`, { headers: { 'X-Sidecar-Token': tok } });
+    const dDocFail = await rDocFail.json();
+    assert.equal(rDocFail.status, 503, JSON.stringify(dDocFail));
+    assert.equal(dDocFail.code, 'PYTHON_MISSING', JSON.stringify(dDocFail));
+
+    const insideDataPy = join(dataDir, process.platform === 'win32' ? 'python.exe' : 'python3');
+    writeFileSync(insideDataPy, '', 'utf8');
+    const badPaths = [
+      join(stubDir, 'python.exe'),
+      join(root, 'cmd.exe'),
+      join(root, 'missing_python.exe'),
+      insideDataPy,
+      'relative/python3',
+      ...(process.platform === 'win32' ? ['\\\\attacker\\share\\python.exe', '\\\\?\\C:\\Python312\\python.exe'] : []),
+    ];
+    for (const badPath of badPaths) {
+      const rBad = await fetch(`${baseUrl}/api/python/configure`, { method: 'POST', headers: hdr, body: JSON.stringify({ action: 'set', pythonPath: badPath }) });
+      assert.equal(rBad.status, 400, `Expected 400 for ${badPath}, got ${rBad.status}`);
+    }
+    const rBadAct = await fetch(`${baseUrl}/api/python/configure`, { method: 'POST', headers: hdr, body: JSON.stringify({ action: 'unknown', pythonPath: insideDataPy }) });
+    assert.equal(rBadAct.status, 400, 'Unknown action must return 400');
+    const rStateBad = await fetch(`${baseUrl}/api/state`, { method: 'POST', headers: hdr, body: JSON.stringify({ pythonPath: join(root, 'cmd.exe') }) });
+    assert.equal(rStateBad.status, 400, 'POST /api/state must reject invalid pythonPath');
+
+    if (realPy.ok && realPy.executable) {
+      const rSet = await fetch(`${baseUrl}/api/python/configure`, {
+        method: 'POST', headers: hdr, body: JSON.stringify({ action: 'set', pythonPath: `"${realPy.executable}"` }),
+      });
+      const dSet = await rSet.json();
+      assert.equal(rSet.status, 200, JSON.stringify(dSet));
+      assert.equal(dSet.capabilities.python, true, JSON.stringify(dSet));
+      assert.equal(dSet.capabilities.pythonSource, 'state', JSON.stringify(dSet));
+      const savedState = JSON.parse(readFileSync(join(dataDir, 'state.json'), 'utf8'));
+      assert.equal(savedState.pythonPath, dSet.pythonPath);
+
+      if (dSet.capabilities.lxml) {
+        const rDocOk = await fetch(`${baseUrl}/api/file?path=${encodeURIComponent(sampleDocx)}`, { headers: { 'X-Sidecar-Token': tok } });
+        const dDocOk = await rDocOk.json();
+        assert.equal(rDocOk.status, 200, JSON.stringify(dDocOk));
+        assert.equal(dDocOk.docKind, 'docx');
+        assert.ok(Array.isArray(dDocOk.docx?.blocks) && dDocOk.docx.blocks.length > 0);
+      }
+
+      const rClr = await fetch(`${baseUrl}/api/python/configure`, { method: 'POST', headers: hdr, body: JSON.stringify({ action: 'clear', pythonPath: '' }) });
+      const dClr = await rClr.json();
+      assert.equal(rClr.status, 200, JSON.stringify(dClr));
+      assert.equal(dClr.capabilities.python, false, JSON.stringify(dClr));
+    }
+  } finally {
+    try { child.kill(); } catch {}
+  }
+  console.log('PASS [25] Smart Python probe + WindowsApps filter + capability scoring + state.json API + AGY sync anti-overwrite');
+}
+
 async function main() {
   const root = mkdtempSync(join(tmpdir(), 'mdwp-composite-'));
   try {
@@ -3349,6 +3456,7 @@ async function main() {
     await testZeroRestartHotReload(root);
     await testActiveContextAndMcpTool(root);
     await testDocxTableMathAndFormulaAudit(root);
+    await testPythonSmartProbeAndFallbackApi(root);
     console.log('ALL_COMPOSITE_SUITE_PASSED!');
   } finally {
     rmSync(root, { recursive: true, force: true });
