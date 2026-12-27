@@ -144,6 +144,20 @@
       }
     }
 
+    function applyPaperWrapScale(scale) {
+      const effScale = Number.isFinite(scale) && scale > 0 ? scale : 1;
+      const wrapEl = (container && container.closest && container.closest('.paper-wrap'))
+        || (container && container.parentElement)
+        || null;
+      if (!wrapEl) return;
+      if (wrapEl.style && typeof wrapEl.style.setProperty === 'function') {
+        wrapEl.style.setProperty('--paper-scale', String(effScale));
+      }
+      if (wrapEl.classList && typeof wrapEl.classList.toggle === 'function') {
+        wrapEl.classList.toggle('is-narrow-scale', effScale < 0.72);
+      }
+    }
+
     function syncPaperScale({ preserveViewport = false, skipBadge = false } = {}) {
       const pageEl = sheetEl && sheetEl.closest ? sheetEl.closest('.paper-page') : null;
       if (!container || !pageEl || container.clientWidth <= 0 || typeof getComputedStyle !== 'function') return false;
@@ -160,6 +174,7 @@
       container.classList.toggle('is-paper-manual-100', needsHorizScroll);
       const prevScale = currentPaperScale > 0 ? currentPaperScale : 1;
       if (Math.abs(nextScale - prevScale) < 0.004 && lastAppliedMode === paperZoomMode) {
+        applyPaperWrapScale(currentPaperScale);
         if (!skipBadge) updatePageBadge();
         return false;
       }
@@ -169,6 +184,7 @@
       currentPaperScale = nextScale;
       lastAppliedMode = paperZoomMode;
       pageEl.style.zoom = nextScale < 0.999 ? String(nextScale) : '';
+      applyPaperWrapScale(nextScale);
       if (vpAnchor) {
         vpAnchor.offsetY = Math.round(vpAnchor.offsetY * (nextScale / prevScale));
         restoreViewportAnchor(vpAnchor);
@@ -188,6 +204,7 @@
 
     syncPagedModeClass();
     syncResolvedPagePadX();
+    applyPaperWrapScale(currentPaperScale);
     syncPaperScale({ preserveViewport: false, skipBadge: true });
 
     function clearImgCache() {

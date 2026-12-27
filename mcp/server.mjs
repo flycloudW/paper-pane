@@ -22,6 +22,8 @@ const WATCHED_MCP_FILES = ['runtime.mjs', 'worker.mjs', 'codex-app-shell.mjs'];
 const WATCHED_CORE_LIB_FILES = [
   'env.mjs', 'bridge.mjs', 'figure-tags.mjs', 'block-tags.mjs', 'bookmarks.mjs',
   'proposals.mjs', 'proposal-cli.mjs', 'history.mjs', 'runtime-registry.mjs', 'agent-models.mjs',
+  'asset-manifest.mjs', 'path-guard.mjs', 'active-context.mjs', 'http-helpers.mjs',
+  'hot-reload.mjs', 'agy-agent-api.mjs',
 ];
 
 const hotReloadEnabled = process.env.MD_WORD_PREVIEW_NO_MCP_HOT_RELOAD !== '1';
@@ -440,7 +442,7 @@ async function handleRpcMessage(msg) {
       result: {
         protocolVersion: proto,
         capabilities,
-        serverInfo: { name: 'md-word-preview-mcp', version: '2.4.3' },
+        serverInfo: { name: 'md-word-preview-mcp', version: '2.4.4' },
         instructions,
       },
     });

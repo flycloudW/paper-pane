@@ -846,9 +846,13 @@ function inferDocKindFromPath(fp) {
   return '';
 }
 
-async function handleGetActiveContext() {
+const isCodexRuntimeInfo = (info) => isCodexLoopbackUrl(info && (info.url || `http://${info.host || '127.0.0.1'}:${info.port}`));
+
+async function handleGetActiveContext(_args = {}, { mcpAppsEnabled: appsOn = false } = {}) {
   const paths = getDataPaths();
-  const active = await findActiveInstance(paths.runtimePath);
+  const preferCodex = Boolean(appsOn) || process.env.MD_WORD_PREVIEW_MCP_APPS === '1';
+  let active = preferCodex ? await findActiveInstance(paths.runtimePath, 2500, isCodexRuntimeInfo) : null;
+  if (!active) active = await findActiveInstance(paths.runtimePath);
   if (active) {
     try {
       const res = await callInstanceApi(active, '/api/context', { method: 'GET', timeoutMs: 5000 });
@@ -911,19 +915,18 @@ async function ensureLocalPreviewInstance(filePath = '', { waitForRestartMs = 0 
     abs = assertSafeDocPath(filePath, paths.dataDir);
     if (!existsSync(abs) || !statSync(abs).isFile()) abs = '';
   }
-  const codexPred = (info) => isCodexLoopbackUrl(info && (info.url || `http://${info.host || '127.0.0.1'}:${info.port}`));
-  let inst = await findActiveInstance(paths.runtimePath, 2500, codexPred);
+  let inst = await findActiveInstance(paths.runtimePath, 2500, isCodexRuntimeInfo);
   if (!inst && waitForRestartMs > 0 && !ensuringPreviewPromise) {
     const deadline = Date.now() + waitForRestartMs;
     while (!inst && !ensuringPreviewPromise && Date.now() < deadline) {
       await new Promise((r) => setTimeout(r, 150));
-      inst = await findActiveInstance(paths.runtimePath, 500, codexPred);
+      inst = await findActiveInstance(paths.runtimePath, 500, isCodexRuntimeInfo);
     }
   }
   if (!inst) {
     if (!ensuringPreviewPromise) {
       ensuringPreviewPromise = (async () => {
-        const existing = await findActiveInstance(paths.runtimePath, 600, codexPred);
+        const existing = await findActiveInstance(paths.runtimePath, 600, isCodexRuntimeInfo);
         if (existing) return existing;
         const port = await findFreePreferredPort();
         const tok = randomBytes(12).toString('hex');
@@ -935,7 +938,7 @@ async function ensureLocalPreviewInstance(filePath = '', { waitForRestartMs = 0 
         child.unref();
         for (let i = 0; i < 60; i++) {
           await new Promise((r) => setTimeout(r, 150));
-          const cand = await findActiveInstance(paths.runtimePath, 600, port === 0 ? null : codexPred);
+          const cand = await findActiveInstance(paths.runtimePath, 600, port === 0 ? null : isCodexRuntimeInfo);
           if (cand) return cand;
         }
         return null;
@@ -1053,7 +1056,7 @@ async function handleCodexRpcFetch(args = {}) {
     }
   };
 
-  const isSafePost = method === 'GET' || /^\/api\/(?:file\/save|file\/resolve|docx\/patch|docx\/latex-to-omml)(?:$|\?)/.test(safePath);
+  const isSafePost = method === 'GET' || /^\/api\/(?:context|file\/save|file\/resolve|docx\/patch|docx\/latex-to-omml)(?:$|\?)/.test(safePath);
   const isConnRefused = (err) => {
     if (!err) return false;
     if (err.code === 'ECONNREFUSED') return true;
@@ -1065,20 +1068,29 @@ async function handleCodexRpcFetch(args = {}) {
   };
 
   const retryDelays = [350, 650];
-  for (let attempt = 0; ; attempt++) {
+  let retriedAuth = false;
+  for (let attempt = 0; ; ) {
     try {
-      return await doOnce();
+      const out = await doOnce();
+      if (out && out.status === 401 && !retriedAuth) {
+        retriedAuth = true;
+        await new Promise((r) => setTimeout(r, 250));
+        continue;
+      }
+      return out;
     } catch (err) {
       if (err && err.name === 'AbortError') throw new Error('本地 PaperPane API 请求超时');
       if (err && err.isStartupTimeout) throw err;
       if (!isSafePost && !isConnRefused(err)) throw err;
       if (attempt >= retryDelays.length) throw err;
       await new Promise((r) => setTimeout(r, retryDelays[attempt]));
+      attempt += 1;
     }
   }
 }
 
-export async function executeTool(name, args = {}, rpcMeta = null) {
+export async function executeTool(name, args = {}, rpcMeta = null, opts = {}) {
+  const appsOn = typeof opts?.mcpAppsEnabled === 'boolean' ? opts.mcpAppsEnabled : mcpAppsEnabled;
   if (name === 'open_in_preview') return handleOpenInPreview(args);
   if (name === 'paperpane_open_file') return handleCodexAppEntrypoint('file', args, rpcMeta, false);
   if (name === 'paperpane_thread_editor') return handleCodexAppEntrypoint('thread', args, rpcMeta, false);
@@ -1100,7 +1112,7 @@ export async function executeTool(name, args = {}, rpcMeta = null) {
   if (name === 'reply_proposal_feedback') return handleReplyProposalFeedback(args);
   if (name === 'dismiss_proposal') return handleDismissProposal(args);
   if (name === 'clear_stale_proposals') return handleClearStaleProposals(args);
-  if (name === 'get_active_context') return handleGetActiveContext();
+  if (name === 'get_active_context') return handleGetActiveContext(args, { mcpAppsEnabled: appsOn });
   throw new Error(`Unknown tool: ${name}`);
 }
 
@@ -1155,7 +1167,7 @@ export async function handleRuntimeRpc(msg, opts = {}) {
     const toolArgs = (params && params.arguments) || {};
     const rpcMeta = (params && params._meta) || null;
     try {
-      const out = await executeTool(toolName, toolArgs, rpcMeta);
+      const out = await executeTool(toolName, toolArgs, rpcMeta, { mcpAppsEnabled: appsOn });
       const isAppTool = typeof toolName === 'string' && toolName.startsWith('paperpane_');
       let textPayload = out;
       if (toolName === 'paperpane_bootstrap_session' && out && typeof out === 'object') {

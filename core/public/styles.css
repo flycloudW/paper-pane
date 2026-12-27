@@ -581,10 +581,14 @@ body.vscode-high-contrast .ext-badge-docx { background: rgba(52, 211, 153, 0.14)
 
 .modal {
   position: fixed; inset: 0; background: rgba(16, 24, 40, 0.45); backdrop-filter: blur(4px);
-  display: flex; align-items: center; justify-content: center; padding: 14px; z-index: 120;
+  display: flex; align-items: center; justify-content: center; box-sizing: border-box;
+  padding: calc(14px + var(--sa-top, 0px)) calc(14px + var(--sa-right, 0px)) calc(14px + var(--sa-bottom, 0px) + var(--occ-bottom, 0px)) calc(14px + var(--sa-left, 0px));
+  z-index: 120;
 }
 .modal-card {
-  width: 100%; max-height: 90vh; background: var(--wp-surface); border: 1px solid var(--wp-border-strong);
+  width: 100%;
+  max-height: min(90vh, calc(100vh - 28px - var(--sa-top, 0px) - var(--sa-bottom, 0px) - var(--occ-bottom, 0px)));
+  background: var(--wp-surface); border: 1px solid var(--wp-border-strong);
   border-radius: 14px; display: flex; flex-direction: column; overflow: hidden; box-shadow: var(--wp-shadow-float);
 }
 .modal-md { max-width: 560px; }
@@ -650,14 +654,17 @@ body.vscode-high-contrast .ext-badge-docx { background: rgba(52, 211, 153, 0.14)
 .drop-overlay {
   position: fixed; inset: 0; z-index: 180; pointer-events: auto;
   background: rgba(16, 24, 40, 0.52); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
-  display: flex; align-items: center; justify-content: center; padding: 18px;
+  display: flex; align-items: center; justify-content: center; box-sizing: border-box;
+  padding: calc(18px + var(--sa-top, 0px)) calc(18px + var(--sa-right, 0px)) calc(18px + var(--sa-bottom, 0px) + var(--occ-bottom, 0px)) calc(18px + var(--sa-left, 0px));
 }
 .drop-split {
-  width: 100%; max-width: 520px; height: min(82vh, 520px);
+  width: 100%; max-width: 520px;
+  height: min(82vh, 520px, calc(100vh - 36px - var(--sa-top, 0px) - var(--sa-bottom, 0px) - var(--occ-bottom, 0px)));
+  max-height: 100%; min-height: 0;
   display: flex; flex-direction: column; gap: 14px;
 }
 .drop-zone {
-  width: 100%; padding: 20px 18px; border-radius: 16px;
+  width: 100%; min-height: 0; padding: 20px 18px; border-radius: 16px;
   background: var(--wp-surface); border: 2.5px dashed var(--wp-border-strong);
   box-shadow: var(--wp-shadow-float);
   display: flex; flex-direction: column; align-items: center; justify-content: center;
@@ -681,7 +688,7 @@ body.vscode-high-contrast .ext-badge-docx { background: rgba(52, 211, 153, 0.14)
 .drop-title { font-size: 14.5px; font-weight: 700; color: var(--wp-text); pointer-events: none; }
 .drop-sub { font-size: 11.5px; color: var(--wp-text-secondary); line-height: 1.55; pointer-events: none; }
 .drop-close-btn {
-  align-self: center; height: 32px; padding: 0 16px; border-radius: 99px;
+  align-self: center; flex-shrink: 0; height: 32px; padding: 0 16px; border-radius: 99px;
   border: 1px solid rgba(255, 255, 255, 0.28);
   background: rgba(24, 24, 27, 0.82); color: #f4f4f5;
   font-family: inherit; font-size: 12px; font-weight: 600; cursor: pointer;
@@ -875,6 +882,73 @@ body.vscode-high-contrast .ext-badge-docx { background: rgba(52, 211, 153, 0.14)
 }
 .paper-page.is-narrow-right-margin .block-hover-tag::before {
   left: -4px; right: -4px; top: 100%; bottom: auto; width: auto; height: 8px;
+}
+.paper-wrap.is-narrow-scale .paper-block:hover {
+  z-index: 8;
+}
+.paper-wrap.is-narrow-scale .block-hover-tag {
+  left: auto;
+  right: 4px;
+  top: -4px;
+  bottom: auto;
+  transform: translateY(-100%);
+  flex-direction: row;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: clamp(4px, calc(4px / var(--paper-scale, 1)), 10px);
+  width: auto;
+  min-width: 0;
+  max-width: calc(100% - 8px);
+  padding: clamp(3px, calc(3.5px / var(--paper-scale, 1)), 8px) clamp(4px, calc(4.5px / var(--paper-scale, 1)), 10px);
+  border-width: clamp(1px, calc(1px / var(--paper-scale, 1)), 2px);
+  border-radius: clamp(7px, calc(8px / var(--paper-scale, 1)), 16px);
+  box-shadow: 0 6px 18px rgba(15, 23, 42, 0.16), 0 1px 4px rgba(15, 23, 42, 0.08);
+  z-index: 38;
+}
+.paper-wrap.is-narrow-scale .block-hover-tag::before {
+  left: -6px;
+  right: -6px;
+  top: 100%;
+  bottom: auto;
+  width: auto;
+  height: clamp(8px, calc(10px / var(--paper-scale, 1)), 22px);
+}
+.paper-wrap.is-narrow-scale .block-hover-tag .blk-tag-btn,
+.paper-wrap.is-narrow-scale .block-hover-tag .blk-bm-btn,
+.paper-wrap.is-narrow-scale .block-hover-tag .blk-copy-math-btn,
+.paper-wrap.is-narrow-scale .block-hover-tag .blk-lock-ind {
+  height: clamp(22px, calc(23px / var(--paper-scale, 1)), 42px);
+  padding: 0 clamp(6px, calc(7.5px / var(--paper-scale, 1)), 14px);
+  gap: clamp(3px, calc(4px / var(--paper-scale, 1)), 8px);
+  border-width: clamp(1px, calc(1px / var(--paper-scale, 1)), 2px);
+  border-radius: clamp(5px, calc(6px / var(--paper-scale, 1)), 11px);
+  font-size: clamp(11px, calc(11.5px / var(--paper-scale, 1)), 22px);
+  line-height: 1;
+}
+.paper-wrap.is-narrow-scale .block-hover-tag .blk-act-ic {
+  width: clamp(12px, calc(13px / var(--paper-scale, 1)), 23px);
+  height: clamp(12px, calc(13px / var(--paper-scale, 1)), 23px);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .paper-wrap.is-narrow-scale .block-hover-tag {
+    box-shadow: 0 8px 22px rgba(15, 23, 42, 0.24), 0 1px 4px rgba(15, 23, 42, 0.14);
+  }
+}
+:root[data-theme="dark"] .paper-wrap.is-narrow-scale .block-hover-tag,
+body.vscode-dark .paper-wrap.is-narrow-scale .block-hover-tag {
+  box-shadow: 0 8px 22px rgba(15, 23, 42, 0.24), 0 1px 4px rgba(15, 23, 42, 0.14);
+}
+body.vscode-high-contrast .paper-wrap.is-narrow-scale .paper-block:not(.docx-soft-locked) > .block-hover-tag {
+  border-color: #18181b;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.30);
+}
+body.vscode-high-contrast .paper-wrap.is-narrow-scale .block-hover-tag .blk-tag-btn:not(:hover):not(.is-tagged),
+body.vscode-high-contrast .paper-wrap.is-narrow-scale .block-hover-tag .blk-bm-btn:not(:hover):not(.is-active):not(.is-bookmarked),
+body.vscode-high-contrast .paper-wrap.is-narrow-scale .block-hover-tag .blk-copy-math-btn:not(:hover):not(.is-copied),
+body.vscode-high-contrast .paper-wrap.is-narrow-scale .block-hover-tag .blk-lock-ind:not(.is-soft) {
+  border-color: #52525b;
+  color: #09090b;
 }
 .blk-tag-btn:focus-visible,
 .blk-bm-btn:focus-visible,
@@ -1428,7 +1502,11 @@ body.vscode-high-contrast .pb-gap {
   background: var(--wp-surface-subtle); color: var(--wp-text-secondary);
   border: 1px solid var(--wp-border); font-size: 10px; font-weight: 700; line-height: 1;
 }
-.modal-xl { width: min(940px, 96vw); max-height: 88vh; display: flex; flex-direction: column; }
+.modal-xl {
+  width: min(940px, 96vw, 100%);
+  max-height: min(88vh, calc(100vh - 28px - var(--sa-top, 0px) - var(--sa-bottom, 0px) - var(--occ-bottom, 0px)));
+  display: flex; flex-direction: column;
+}
 .hist-toolbar {
   display: flex; gap: 8px; padding: 10px 16px; border-bottom: 1px solid var(--wp-border);
   background: var(--wp-surface-subtle); align-items: center;
@@ -2248,7 +2326,11 @@ body.vscode-high-contrast .rr-tick-doing.is-active { background: #6ee7b7; box-sh
 
 
 /* === Stage O: Paper Format Checker Modal === */
-.modal-fc { width: min(680px, 94vw); max-height: 84vh; display: flex; flex-direction: column; }
+.modal-fc {
+  width: min(680px, 94vw, 100%);
+  max-height: min(84vh, calc(100vh - 28px - var(--sa-top, 0px) - var(--sa-bottom, 0px) - var(--occ-bottom, 0px)));
+  display: flex; flex-direction: column;
+}
 .fc-tabs { padding: 0 18px; }
 .fc-list {
   flex: 1; overflow-y: auto; padding: 14px 18px 18px;

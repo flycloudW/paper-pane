@@ -187,6 +187,19 @@
     ],
   };
 
+  var CODEX_STEP5 = {
+    badge: STEPS[4].badge,
+    title: STEPS[4].title,
+    bullets: [
+      STEPS[4].bullets[0],
+      STEPS[4].bullets[1],
+      [
+        { b: '后端与 MCP 支持无感热重载' },
+        '，更新插件后重开侧栏即可加载最新界面；随时点击顶栏右上角 ', { c: '?' }, ' 按钮可重看本教程。',
+      ],
+    ],
+  };
+
   function isCodexMode() {
     if (state.hasExplicitCodexFlag) return Boolean(state.isCodexHost);
     return Boolean(
@@ -197,7 +210,10 @@
   }
 
   function getStep(index) {
-    if (index === 0 && isCodexMode()) return CODEX_STEP1;
+    if (isCodexMode()) {
+      if (index === 0) return CODEX_STEP1;
+      if (index === 4) return CODEX_STEP5;
+    }
     return STEPS[index];
   }
 

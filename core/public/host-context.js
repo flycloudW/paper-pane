@@ -228,6 +228,55 @@
       }, effDelay);
     }
 
+    function cleanHeadingText(raw) {
+      let s = String(raw || '').replace(/\r?\n/g, ' ').trim();
+      s = s.replace(/^#{1,6}\s+/, '');
+      const texM = s.match(/^\\(?:chapter|section|subsection|subsubsection|paragraph)\*?(?:\s*\[[^\]]*\])?\s*\{([^}]*)\}(?:\s*\\label\{[^}]*\})?\s*$/);
+      if (texM) s = texM[1];
+      s = s.replace(/<\/?[a-zA-Z][^>]*>/g, '').replace(/\s+/g, ' ').trim();
+      return s.length > 60 ? `${s.slice(0, 59)}…` : s;
+    }
+
+    function buildCompactSelectionBlock(blk) {
+      if (!blk || typeof blk !== 'object') return null;
+      const out = {};
+      if (Number.isInteger(blk.bodyIndex) && blk.bodyIndex >= 0) out.bodyIndex = blk.bodyIndex;
+      const anchor = typeof blk.anchor === 'string' ? blk.anchor.trim() : '';
+      if (anchor) out.anchor = anchor;
+      const blockType = typeof blk.blockType === 'string'
+        ? blk.blockType.trim()
+        : (typeof blk.type === 'string' ? blk.type.trim() : '');
+      if (blockType) out.blockType = blockType;
+      let heading = typeof blk.heading === 'string' ? blk.heading.trim() : '';
+      if (!heading) {
+        const paperEditor = getPaperEditor();
+        if (paperEditor && typeof paperEditor.getBlocksSnapshot === 'function') {
+          const snap = paperEditor.getBlocksSnapshot();
+          if (Array.isArray(snap) && snap.length > 0) {
+            let idx = Number.isInteger(blk.idx) ? blk.idx : -1;
+            if (idx < 0 || idx >= snap.length) {
+              if (anchor) idx = snap.findIndex((b) => b && b.anchor === anchor);
+              if (idx < 0 && Number.isInteger(blk.bodyIndex) && blk.bodyIndex >= 0) {
+                idx = snap.findIndex((b) => b && b.bodyIndex === blk.bodyIndex);
+              }
+            }
+            for (let k = Math.min(idx, snap.length - 1); k >= 0; k--) {
+              const b = snap[k];
+              if (b && b.type === 'heading') {
+                const txt = cleanHeadingText(b.raw);
+                if (txt) { heading = txt; break; }
+              }
+            }
+          }
+        }
+      }
+      if (!heading && blockType === 'heading' && typeof blk.raw === 'string') {
+        heading = cleanHeadingText(blk.raw);
+      }
+      if (heading) out.heading = heading.slice(0, 80);
+      return Object.keys(out).length > 0 ? out : null;
+    }
+
     function emitCodexContextUpdate(selection = undefined, selectionBlock = undefined) {
       if (selection !== undefined) {
         activePaperSelection = String(selection || '').trim().slice(0, 2400);
@@ -243,13 +292,16 @@
       }
       if (isCodexAppHost()) {
         const { openBlockCount, openFigureCount, pendingProposalCount } = buildContextCounts();
+        const compactSelectionBlock = activePaperSelection ? buildCompactSelectionBlock(activeSelectionBlock) : null;
         const ctxPayload = {
           filePath: state.filePath || '',
           fileName: state.filePath ? baseName(state.filePath) : '',
+          docKind: state.filePath ? (state.docKind || '') : '',
           openBlockCount,
           openFigureCount,
           pendingProposalCount,
           selection: activePaperSelection.slice(0, 1200),
+          selectionBlock: compactSelectionBlock,
         };
         const bridge = getCodexBridge();
         if (bridge && typeof bridge.updateModelContext === 'function') {

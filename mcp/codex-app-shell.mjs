@@ -11,9 +11,9 @@ export const MCP_APP_MIME = 'text/html;profile=mcp-app';
 export const MCP_UI_EXTENSION_ID = 'io.modelcontextprotocol/ui';
 
 export const UI_SURFACES = Object.freeze({
-  file: 'ui://paper-pane/file-v4',
-  thread: 'ui://paper-pane/thread-v4',
-  global: 'ui://paper-pane/global-v4',
+  file: 'ui://paper-pane/file-v5',
+  thread: 'ui://paper-pane/thread-v5',
+  global: 'ui://paper-pane/global-v5',
 });
 
 export const PAPER_FILE_EXTENSIONS = Object.freeze(['.docx', '.md', '.tex']);
@@ -80,7 +80,7 @@ export function resolveSurfaceByUri(uri) {
   const s = String(uri || '').trim();
   for (const [surface, target] of Object.entries(UI_SURFACES)) {
     if (s === target) return surface;
-    for (const v of ['v4', 'v3', 'v2', 'v1']) {
+    for (const v of ['v5', 'v4', 'v3', 'v2', 'v1']) {
       if (s === `ui://paper-pane/${surface}-${v}`) return surface;
     }
   }
@@ -467,21 +467,41 @@ function codexAppNativePreloadMain(SURFACE) {
     lastCtxTimer = setTimeout(() => {
       const hasCtxCap = Boolean(hostCaps && (hostCaps.updateModelContext || (hostCaps.experimental && hostCaps.experimental['openai/modelContext'])));
       if (!hasCtxCap) return;
-      const hasExplicitPath = info && Object.prototype.hasOwnProperty.call(info, 'filePath');
-      if (hasExplicitPath) activeFilePath = String(info.filePath || '').trim();
-      const filePath = String(hasExplicitPath ? (info.filePath || '') : activeFilePath).trim();
-      const fileName = String((info && info.fileName) || fileBaseName(filePath)).trim();
+      const src = (info && typeof info === 'object' && !Array.isArray(info)) ? info : {};
+      const hasExplicitPath = Object.prototype.hasOwnProperty.call(src, 'filePath');
+      if (hasExplicitPath) activeFilePath = typeof src.filePath === 'string' ? src.filePath.trim() : '';
+      const filePath = (hasExplicitPath ? (typeof src.filePath === 'string' ? src.filePath : '') : activeFilePath).trim();
+      const fileName = ((typeof src.fileName === 'string' && src.fileName.trim()) || fileBaseName(filePath)).trim();
       const structured = {
         app: 'paper-pane',
         surface: SURFACE,
         filePath: filePath || null,
         fileName: fileName || null,
-        openBlocks: Number(info.openBlockCount) || 0,
-        openFigures: Number(info.openFigureCount) || 0,
-        pendingProposals: Number(info.pendingProposalCount) || 0,
+        openBlocks: Number(src.openBlockCount) || 0,
+        openFigures: Number(src.openFigureCount) || 0,
+        pendingProposals: Number(src.pendingProposalCount) || 0,
       };
+      const cleanDocKind = typeof src.docKind === 'string' ? src.docKind.trim() : '';
+      if (cleanDocKind) structured.docKind = cleanDocKind.slice(0, 32);
+      const rawSb = src.selectionBlock;
+      if (rawSb && typeof rawSb === 'object' && !Array.isArray(rawSb)) {
+        const sb = {};
+        if (typeof rawSb.bodyIndex === 'number' && Number.isInteger(rawSb.bodyIndex) && rawSb.bodyIndex >= 0) {
+          sb.bodyIndex = rawSb.bodyIndex;
+        } else if (typeof rawSb.bodyIndex === 'string' && /^\d+$/.test(rawSb.bodyIndex.trim())) {
+          const parsedIdx = Number.parseInt(rawSb.bodyIndex.trim(), 10);
+          if (Number.isSafeInteger(parsedIdx) && parsedIdx >= 0) sb.bodyIndex = parsedIdx;
+        }
+        const anchor = typeof rawSb.anchor === 'string' ? rawSb.anchor.trim() : '';
+        if (anchor) sb.anchor = anchor.slice(0, 128);
+        const blockType = typeof rawSb.blockType === 'string' ? rawSb.blockType.trim() : '';
+        if (blockType) sb.blockType = blockType.slice(0, 48);
+        const heading = typeof rawSb.heading === 'string' ? rawSb.heading.trim() : '';
+        if (heading) sb.heading = heading.slice(0, 120);
+        if (Object.keys(sb).length > 0) structured.selectionBlock = sb;
+      }
       const payload = { structuredContent: structured };
-      const sel = info.selection && String(info.selection).trim();
+      const sel = typeof src.selection === 'string' ? src.selection.trim() : '';
       if (sel) {
         payload.content = [{ type: 'text', text: '当前 PaperPane 选区（' + (fileName || '当前文档') + '）：\n' + sel.slice(0, 1200), _meta: { 'openai/group': { title: 'PaperPane 论文上下文' } } }];
       } else if (hostCaps.updateModelContext && !hostCaps.updateModelContext.structuredContent && filePath) {
@@ -566,7 +586,7 @@ function codexAppNativePreloadMain(SURFACE) {
     try {
       const initRes = await requestHost('ui/initialize', {
         protocolVersion: '2026-01-26',
-        appInfo: { name: 'paper-pane', version: '2.4.3' },
+        appInfo: { name: 'paper-pane', version: '2.4.4' },
         appCapabilities: { availableDisplayModes: ['fullscreen', 'inline'] },
       });
       hostCaps = (initRes && initRes.hostCapabilities) || {};

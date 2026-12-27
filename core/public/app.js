@@ -617,6 +617,8 @@
     $('fileNameLabel').title = data.path;
     $('mdEditor').value = content;
     $('pathInputBar').classList.add('hidden');
+    const wpr = $('welcomePathRow');
+    if (wpr) wpr.classList.add('hidden');
     if (switchingFile) {
       resetReadingScrollState(data.path, true);
       if (!restoreSavedScroll) clearPersistedScroll(data.path);
@@ -684,7 +686,13 @@
 
   async function closeCurrentFile() {
     ++localOpenSeq;
-    if (!state.filePath) { setMode('welcome'); loadRecentFiles(); return; }
+    if (!state.filePath) {
+      const wpr = $('welcomePathRow');
+      if (wpr) wpr.classList.add('hidden');
+      setMode('welcome');
+      loadRecentFiles();
+      return;
+    }
     const prevPath = state.filePath;
     clearTimeout(autoSaveTimer);
     if (paperEditor) {
@@ -728,6 +736,8 @@
     $('pagesContainer').innerHTML = '';
     $('floatingBar').classList.add('hidden');
     $('pathInputBar').classList.add('hidden');
+    const wpr = $('welcomePathRow');
+    if (wpr) wpr.classList.add('hidden');
     resetReadingScrollState('', true);
     if (paperEditor && paperEditor.clear) paperEditor.clear();
     if (paperEditor && paperEditor.setBookmark) paperEditor.setBookmark(null);
@@ -4471,7 +4481,16 @@
       $('chkAutoRefresh').checked = state.autoRefresh;
       syncDocxUiBar();
       const isAuthErr = Boolean(err && (err.status === 401 || err.status === 403 || /Unauthorized|Forbidden/i.test(String(err.message || ''))));
-      if (isAuthErr && $('welcomeAuthBanner')) $('welcomeAuthBanner').classList.remove('hidden');
+      const authBanner = $('welcomeAuthBanner');
+      if (isAuthErr && authBanner) {
+        if (isCodexAppHost()) {
+          while (authBanner.firstChild) authBanner.removeChild(authBanner.firstChild);
+          const span = document.createElement('span');
+          span.textContent = 'Codex 本地 PaperPane 服务会话已刷新，请重新打开 PaperPane 侧栏标签或在 Codex 文件栏重新打开文档以恢复连接。';
+          authBanner.appendChild(span);
+        }
+        authBanner.classList.remove('hidden');
+      }
       toast(`初始化失败: ${err.message}`, true);
     }
   }

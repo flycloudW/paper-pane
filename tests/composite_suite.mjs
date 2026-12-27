@@ -1825,7 +1825,7 @@ async function testCodexMcpAppsAndPluginBundle(root) {
       }) + '\n',
       JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list' }) + '\n',
       JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'resources/list' }) + '\n',
-      JSON.stringify({ jsonrpc: '2.0', id: 4, method: 'resources/read', params: { uri: 'ui://paper-pane/file-v4' } }) + '\n',
+      JSON.stringify({ jsonrpc: '2.0', id: 4, method: 'resources/read', params: { uri: 'ui://paper-pane/file-v5' } }) + '\n',
       JSON.stringify({
         jsonrpc: '2.0', id: 5, method: 'tools/call',
         params: {
@@ -1866,20 +1866,29 @@ async function testCodexMcpAppsAndPluginBundle(root) {
       JSON.stringify({ jsonrpc: '2.0', id: 10, method: 'resources/read', params: { uri: 'ui://paper-pane/file-v2' } }) + '\n',
       JSON.stringify({ jsonrpc: '2.0', id: 11, method: 'resources/read', params: { uri: 'ui://paper-pane/thread-v1' } }) + '\n',
       JSON.stringify({ jsonrpc: '2.0', id: 12, method: 'resources/read', params: { uri: 'ui://paper-pane/global-v3' } }) + '\n',
+      JSON.stringify({ jsonrpc: '2.0', id: 13, method: 'resources/read', params: { uri: 'ui://paper-pane/file-v4' } }) + '\n',
+      JSON.stringify({
+        jsonrpc: '2.0', id: 14, method: 'tools/call',
+        params: {
+          name: 'paperpane_rpc_fetch',
+          arguments: { method: 'POST', path: '/api/context', body: JSON.stringify({ filePath: mdPath, docKind: 'md', mode: 'paper', host: 'codex-app' }) },
+        },
+      }) + '\n',
     ], { MD_WORD_PREVIEW_PORT: String(srv.port) });
     assert.equal(rpcOut.code, 0, rpcOut.stderr);
     const msgs = rpcOut.stdout.trim().split(/\r?\n/).map((l) => JSON.parse(l));
     const initRes = msgs.find((m) => m.id === 1).result;
     assert.ok(initRes.capabilities.extensions && initRes.capabilities.extensions['io.modelcontextprotocol/ui'], 'Must advertise MCP UI extension');
-    assert.equal(initRes.serverInfo.version, '2.4.3', 'MCP serverInfo.version must be 2.4.3');
+    assert.equal(initRes.serverInfo.version, '2.4.4', 'MCP serverInfo.version must be 2.4.4');
 
     const { UI_SURFACES, resolveSurfaceByUri } = await import('../mcp/codex-app-shell.mjs');
     assert.deepEqual(UI_SURFACES, {
-      file: 'ui://paper-pane/file-v4',
-      thread: 'ui://paper-pane/thread-v4',
-      global: 'ui://paper-pane/global-v4',
+      file: 'ui://paper-pane/file-v5',
+      thread: 'ui://paper-pane/thread-v5',
+      global: 'ui://paper-pane/global-v5',
     });
     for (const s of ['file', 'thread', 'global']) {
+      assert.equal(resolveSurfaceByUri(`ui://paper-pane/${s}-v5`), s);
       assert.equal(resolveSurfaceByUri(`ui://paper-pane/${s}-v4`), s);
       assert.equal(resolveSurfaceByUri(`ui://paper-pane/${s}-v3`), s);
       assert.equal(resolveSurfaceByUri(`ui://paper-pane/${s}-v2`), s);
@@ -1891,7 +1900,7 @@ async function testCodexMcpAppsAndPluginBundle(root) {
     assert.equal(tools.length, 22, `Expected 22 tools in MCP Apps mode, got ${tools.length}`);
     const openFileTool = tools.find((t) => t.name === 'paperpane_open_file');
     assert.deepEqual(openFileTool._meta['openai/ui'].entrypoints[0].extensions, ['.docx', '.md', '.tex']);
-    assert.equal(openFileTool._meta.ui.resourceUri, 'ui://paper-pane/file-v4');
+    assert.equal(openFileTool._meta.ui.resourceUri, 'ui://paper-pane/file-v5');
     const threadTool = tools.find((t) => t.name === 'paperpane_thread_editor');
     assert.ok(threadTool.inputSchema.properties.file_path, 'paperpane_thread_editor must declare optional file_path');
     const rpcTool = tools.find((t) => t.name === 'paperpane_rpc_fetch');
@@ -1900,9 +1909,9 @@ async function testCodexMcpAppsAndPluginBundle(root) {
     const resources = msgs.find((m) => m.id === 3).result.resources;
     assert.equal(resources.length, 3, `Expected 3 UI resources, got ${resources.length}`);
     assert.deepEqual(resources.map((r) => r.uri), [
-      'ui://paper-pane/file-v4',
-      'ui://paper-pane/thread-v4',
-      'ui://paper-pane/global-v4',
+      'ui://paper-pane/file-v5',
+      'ui://paper-pane/thread-v5',
+      'ui://paper-pane/global-v5',
     ]);
 
     const readRes = msgs.find((m) => m.id === 4).result.contents[0];
@@ -1916,23 +1925,33 @@ async function testCodexMcpAppsAndPluginBundle(root) {
     for (const parityId of ['welcomeLead', 'btnWelcomePaste', 'btnNativeFilePick', 'nativeFilePickerInput', 'fileQuickRoots']) {
       assert.ok(readRes.text.includes(`id="${parityId}"`), `Single-file Codex MCP App HTML missing id="${parityId}"`);
     }
+    for (const modName of ['cross-refs.js', 'paper-blocks.js', 'paper-editor-ui.js', 'host-context.js', 'session-state.js', 'agent-models-ui.js']) {
+      assert.ok(readRes.text.includes(`data-inlined="/${modName}"`), `Single-file Codex MCP App HTML missing inlined /${modName}`);
+    }
     const scriptBlocks = [...readRes.text.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/gi)];
-    assert.ok(scriptBlocks.length >= 10, `Expected >=10 inlined scripts, got ${scriptBlocks.length}`);
+    assert.ok(scriptBlocks.length >= 16, `Expected >=16 inlined scripts, got ${scriptBlocks.length}`);
     new Function(scriptBlocks[0][1]);
     assert.ok(scriptBlocks[0][1].includes('paperpane_rpc_fetch') && scriptBlocks[0][1].includes('/[\\\\/]/'));
-    assert.ok(scriptBlocks[0][1].includes("version: '2.4.3'"), 'Codex MCP App ui/initialize appInfo.version must be 2.4.3');
+    assert.ok(scriptBlocks[0][1].includes('docKind') && scriptBlocks[0][1].includes('selectionBlock'), 'Codex preload updateModelContext must forward docKind & selectionBlock');
+    assert.ok(scriptBlocks[0][1].includes("version: '2.4.4'"), 'Codex MCP App ui/initialize appInfo.version must be 2.4.4');
     assert.deepEqual(readRes._meta.ui.csp.frameDomains, [], 'Single-file MCP App needs no frameDomains');
     assert.deepEqual(readRes._meta.ui.csp.connectDomains, [], 'Single-file MCP App needs no connectDomains');
 
     const readV2 = msgs.find((m) => m.id === 10).result.contents[0];
     const readV1 = msgs.find((m) => m.id === 11).result.contents[0];
     const readV3 = msgs.find((m) => m.id === 12).result.contents[0];
+    const readV4 = msgs.find((m) => m.id === 13).result.contents[0];
+    const rpcCtxPost = msgs.find((m) => m.id === 14).result;
     assert.equal(readV2.uri, 'ui://paper-pane/file-v2');
     assert.equal(readV2.mimeType, 'text/html;profile=mcp-app');
     assert.equal(readV1.uri, 'ui://paper-pane/thread-v1');
     assert.equal(readV1.mimeType, 'text/html;profile=mcp-app');
     assert.equal(readV3.uri, 'ui://paper-pane/global-v3');
     assert.equal(readV3.mimeType, 'text/html;profile=mcp-app');
+    assert.equal(readV4.uri, 'ui://paper-pane/file-v4');
+    assert.equal(readV4.mimeType, 'text/html;profile=mcp-app');
+    assert.equal(rpcCtxPost.isError, false, JSON.stringify(rpcCtxPost));
+    assert.equal(rpcCtxPost.structuredContent.status, 200);
 
     const openCall = msgs.find((m) => m.id === 5).result;
     assert.equal(openCall.isError, false, JSON.stringify(openCall));
@@ -2228,7 +2247,7 @@ async function testCodexMcpAppsAndPluginBundle(root) {
     const mktJson = JSON.parse(readFileSync(join(stageDir, '.agents', 'plugins', 'marketplace.json'), 'utf8'));
     assert.equal(mktJson.plugins[0].name, 'paper-pane');
     const stagedPlugin = JSON.parse(readFileSync(join(stageDir, 'plugins', 'paper-pane', '.codex-plugin', 'plugin.json'), 'utf8'));
-    assert.equal(stagedPlugin.version, '2.4.3');
+    assert.equal(stagedPlugin.version, '2.4.4');
     const stagedMcp = JSON.parse(readFileSync(join(stageDir, 'plugins', 'paper-pane', '.mcp.json'), 'utf8'));
     assert.equal(stagedMcp.mcpServers['paper-pane'].env.MD_WORD_PREVIEW_MCP_APPS, '1');
     const stagedRoot = join(stageDir, 'plugins', 'paper-pane');
@@ -2285,6 +2304,115 @@ async function testCodexMcpAppsAndPluginBundle(root) {
     }
   } finally {
     await srv.close();
+  }
+
+  // 6. handleCodexRpcFetch transient 401 token rotation (strictly at most 1 retry; never retries non-401 4xx/5xx)
+  const { createServer: createHttpServer } = await import('node:http');
+  const { writeRuntimeInfo } = await import('../core/lib/runtime-registry.mjs');
+  const { executeTool: execTool18 } = await import('../mcp/runtime.mjs');
+  const authDataDir = join(root, 'codex_auth_retry_data');
+  mkdirSync(authDataDir, { recursive: true });
+  const authRtPath = join(authDataDir, 'runtime.json');
+  const hits = { rotate: 0, always401: 0, err500: 0 };
+  let mockPort = 0;
+  const authMock = createHttpServer((req, res) => {
+    res.setHeader('Content-Type', 'application/json');
+    if (req.url === '/health') { res.end(JSON.stringify({ ok: true, bootId: 'auth_mock' })); return; }
+    if (req.url === '/api/rotate') {
+      hits.rotate += 1;
+      if (req.headers['x-sidecar-token'] !== 'tok_v2') {
+        writeRuntimeInfo(authRtPath, { pid: process.pid, host: '127.0.0.1', port: mockPort, token: 'tok_v2', mode: 'standalone', bootId: 'auth_mock', startedAt: new Date().toISOString() });
+        res.statusCode = 401;
+        res.end(JSON.stringify({ ok: false, error: 'Unauthorized' }));
+        return;
+      }
+      res.end(JSON.stringify({ ok: true, rotated: true }));
+      return;
+    }
+    if (req.url === '/api/always401') { hits.always401 += 1; res.statusCode = 401; res.end(JSON.stringify({ ok: false })); return; }
+    if (req.url === '/api/err500') { hits.err500 += 1; res.statusCode = 500; res.end(JSON.stringify({ ok: false })); return; }
+    res.statusCode = 404; res.end('{}');
+  });
+  await new Promise((r) => authMock.listen(0, '127.0.0.1', r));
+  mockPort = authMock.address().port;
+  writeRuntimeInfo(authRtPath, { pid: process.pid, host: '127.0.0.1', port: mockPort, token: 'tok_v1', mode: 'standalone', bootId: 'auth_mock', startedAt: new Date().toISOString() });
+  const prevAuthEnv = { dataDir: process.env.MD_WORD_PREVIEW_DATA_DIR, port: process.env.MD_WORD_PREVIEW_PORT };
+  process.env.MD_WORD_PREVIEW_DATA_DIR = authDataDir;
+  process.env.MD_WORD_PREVIEW_PORT = String(mockPort);
+  try {
+    const rRot = await execTool18('paperpane_rpc_fetch', { method: 'GET', path: '/api/rotate' });
+    assert.equal(rRot.ok && rRot.status === 200 && JSON.parse(rRot.bodyText).rotated === true, true, JSON.stringify(rRot));
+    assert.equal(hits.rotate, 2, `Expected 2 hits on transient 401 rotation, got ${hits.rotate}`);
+    const rPersist = await execTool18('paperpane_rpc_fetch', { method: 'GET', path: '/api/always401' });
+    assert.equal(rPersist.status, 401, JSON.stringify(rPersist));
+    assert.equal(hits.always401, 2, `Persistent 401 must retry strictly once (2 hits), got ${hits.always401}`);
+    const r500 = await execTool18('paperpane_rpc_fetch', { method: 'GET', path: '/api/err500' });
+    assert.equal(r500.status, 500, JSON.stringify(r500));
+    assert.equal(hits.err500, 1, `Non-401 500 must not retry, got ${hits.err500}`);
+  } finally {
+    if (prevAuthEnv.dataDir === undefined) delete process.env.MD_WORD_PREVIEW_DATA_DIR;
+    else process.env.MD_WORD_PREVIEW_DATA_DIR = prevAuthEnv.dataDir;
+    if (prevAuthEnv.port === undefined) delete process.env.MD_WORD_PREVIEW_PORT;
+    else process.env.MD_WORD_PREVIEW_PORT = prevAuthEnv.port;
+    if (typeof authMock.closeAllConnections === 'function') authMock.closeAllConnections();
+    await new Promise((r) => authMock.close(r));
+  }
+
+  // 4g. Behavioral VM check of codex-app-shell updateModelContext sanitization edge cases
+  {
+    const { buildCodexAppShellHtml: buildShellVm } = await import('../mcp/codex-app-shell.mjs');
+    const shellHtmlForVm = buildShellVm({ surface: 'thread' });
+    const preloadMatch = shellHtmlForVm.match(/<script>([\s\S]*?)<\/script>/);
+    assert.ok(preloadMatch && preloadMatch[1], 'Missing inline preload script in Codex shell HTML');
+    const postedMsgs = [];
+    const listeners = {};
+    const vmWin = {
+      parent: {
+        postMessage(msg) {
+          postedMsgs.push(msg);
+          if (msg && msg.method === 'ui/initialize' && msg.id !== undefined) {
+            const h = listeners.message || [];
+            for (const fn of h) {
+              fn({ source: vmWin.parent, data: { jsonrpc: '2.0', id: msg.id, result: { hostCapabilities: { updateModelContext: { structuredContent: true } }, hostContext: { theme: 'light' } } } });
+            }
+          } else if (msg && msg.method === 'ui/update-model-context' && msg.id !== undefined) {
+            const h = listeners.message || [];
+            for (const fn of h) fn({ source: vmWin.parent, data: { jsonrpc: '2.0', id: msg.id, result: {} } });
+          }
+        },
+      },
+      addEventListener(ev, fn) { (listeners[ev] = listeners[ev] || []).push(fn); },
+      innerHeight: 800,
+    };
+    const vmCtx = vm.createContext({
+      window: vmWin,
+      document: { title: '', documentElement: { dataset: {}, style: { setProperty() {} } } },
+      setTimeout: (fn, ms) => { if (Number(ms) < 1000) fn(); return 1; },
+      clearTimeout() {},
+      Promise, Number, String, Object, Array, Map, Boolean, Error, JSON, URL,
+    });
+    vm.runInContext(preloadMatch[1], vmCtx);
+    const bridge = vmWin.__WORD_PREVIEW_CODEX_BRIDGE__;
+    assert.ok(bridge && typeof bridge.updateModelContext === 'function', 'Missing bridge.updateModelContext');
+    await bridge.ready();
+    bridge.updateModelContext(null);
+    bridge.updateModelContext({ docKind: { bad: 1 }, selectionBlock: ['bad'] });
+    bridge.updateModelContext({ docKind: '   ', selectionBlock: { bodyIndex: -1, anchor: '  ', blockType: {}, heading: '' } });
+    bridge.updateModelContext({ docKind: ' md ', selectionBlock: { bodyIndex: false, anchor: 'a1' } });
+    bridge.updateModelContext({ docKind: 'docx', selectionBlock: { bodyIndex: 1.5, anchor: 'a2' } });
+    bridge.updateModelContext({ filePath: '/tmp/ch5.docx', docKind: 'docx', selectionBlock: { bodyIndex: 0, anchor: ' b0 ', blockType: 'paragraph', heading: ' 第5章 ' } });
+    const ctxCalls = postedMsgs.filter((m) => m && m.method === 'ui/update-model-context').map((m) => m.params.structuredContent);
+    assert.equal(ctxCalls.length, 6, `Expected 6 ctx updates, got ${ctxCalls.length}`);
+    assert.equal(ctxCalls[0].filePath, null);
+    assert.equal('docKind' in ctxCalls[1], false, JSON.stringify(ctxCalls[1]));
+    assert.equal('selectionBlock' in ctxCalls[1], false, JSON.stringify(ctxCalls[1]));
+    assert.equal('docKind' in ctxCalls[2], false, JSON.stringify(ctxCalls[2]));
+    assert.equal('selectionBlock' in ctxCalls[2], false, JSON.stringify(ctxCalls[2]));
+    assert.equal(ctxCalls[3].docKind, 'md');
+    assert.equal('bodyIndex' in ctxCalls[3].selectionBlock, false, JSON.stringify(ctxCalls[3]));
+    assert.equal('bodyIndex' in ctxCalls[4].selectionBlock, false, JSON.stringify(ctxCalls[4]));
+    assert.equal(ctxCalls[5].docKind, 'docx');
+    assert.deepEqual(JSON.parse(JSON.stringify(ctxCalls[5].selectionBlock)), { bodyIndex: 0, anchor: 'b0', blockType: 'paragraph', heading: '第5章' });
   }
   console.log('PASS [18] Codex MCP Apps UI resources + script syntax + token redaction + cli-app CSP + TOML & bundle');
 }
@@ -2820,7 +2948,7 @@ async function testZeroRestartHotReload(root) {
       const initApps = await waitApps((m) => m.id === 1);
       assert.equal(initApps.result?.capabilities?.resources?.listChanged, true);
 
-      sendApps({ jsonrpc: '2.0', id: 2, method: 'resources/read', params: { uri: 'ui://paper-pane/file-v4' } });
+      sendApps({ jsonrpc: '2.0', id: 2, method: 'resources/read', params: { uri: 'ui://paper-pane/file-v5' } });
       const htmlBefore = (await waitApps((m) => m.id === 2)).result?.contents?.[0]?.text || '';
       assert.ok(htmlBefore.includes('codexHostLayout') && !htmlBefore.includes('/*HOT_CODEX_SHELL_OK*/'));
 
@@ -2829,7 +2957,7 @@ async function testZeroRestartHotReload(root) {
       writeFileSync(shellPath, origShell.replace("const hostLayoutCss = '", "const hostLayoutCss = '/*HOT_CODEX_SHELL_OK*/"), 'utf8');
       await waitApps((m) => m.method === 'notifications/resources/list_changed', 8000);
 
-      sendApps({ jsonrpc: '2.0', id: 3, method: 'resources/read', params: { uri: 'ui://paper-pane/file-v4' } });
+      sendApps({ jsonrpc: '2.0', id: 3, method: 'resources/read', params: { uri: 'ui://paper-pane/file-v5' } });
       const htmlAfter = (await waitApps((m) => m.id === 3)).result?.contents?.[0]?.text || '';
       assert.ok(htmlAfter.includes('/*HOT_CODEX_SHELL_OK*/'), 'Swapped MCP Apps worker must serve updated codex-app-shell HTML');
 
@@ -2954,7 +3082,77 @@ async function testActiveContextAndMcpTool(root) {
   const offLine = mcpOff.stdout.trim().split(/\r?\n/).map((l) => JSON.parse(l)).find((m) => m.id === 2);
   const offOut = JSON.parse(offLine.result.content[0].text);
   assert.equal(offOut.ok === true && offOut.syncedLive === false && offOut.hasLiveContext === false, true, JSON.stringify(offOut));
-  console.log('PASS [23] Live sidebar selection/block context sync (/api/context security + MCP get_active_context live & offline)');
+
+  // Multi-instance Codex loopback priority: mcpAppsEnabled selects 3789-3793 even when a non-Codex server is newer
+  const { createServer: createNetServer } = await import('node:net');
+  const { executeTool } = await import('../mcp/runtime.mjs');
+  let codexPort = 0;
+  for (const p of [3789, 3790, 3791, 3792, 3793]) {
+    const free = await new Promise((resP) => {
+      const s = createNetServer();
+      s.once('error', () => resP(false));
+      s.listen(p, '127.0.0.1', () => s.close(() => resP(true)));
+    });
+    if (free) { codexPort = p; break; }
+  }
+  const multiDataDir = join(root, 'ctx_multi_data');
+  mkdirSync(multiDataDir, { recursive: true });
+  const codexSrv = await startServer({ port: codexPort, mode: 'standalone', token: 'ctx-codex-tok', dataDir: multiDataDir, file: docA, registerRuntime: true });
+  let otherSrv = null;
+  const prevEnv = {
+    dataDir: process.env.MD_WORD_PREVIEW_DATA_DIR,
+    port: process.env.MD_WORD_PREVIEW_PORT,
+    apps: process.env.MD_WORD_PREVIEW_MCP_APPS,
+  };
+  try {
+    await fetch(`${codexSrv.url}/api/context`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Sidecar-Token': codexSrv.token },
+      body: JSON.stringify({ filePath: docA, docKind: 'md', mode: 'paper', selection: 'codex-loopback-selection', host: 'codex-app' }),
+    });
+    await new Promise((r) => setTimeout(r, 35));
+    otherSrv = await startServer({ port: 0, mode: 'vscode', token: 'ctx-other-tok', dataDir: multiDataDir, file: docB, registerRuntime: true });
+    assert.ok(![3789, 3790, 3791, 3792, 3793].includes(otherSrv.port), `Expected non-Codex port, got ${otherSrv.port}`);
+    await fetch(`${otherSrv.url}/api/context`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Sidecar-Token': otherSrv.token },
+      body: JSON.stringify({ filePath: docB, docKind: 'md', mode: 'paper', selection: 'other-newer-selection', host: 'agy' }),
+    });
+
+    process.env.MD_WORD_PREVIEW_DATA_DIR = multiDataDir;
+    delete process.env.MD_WORD_PREVIEW_MCP_APPS;
+    if (codexPort > 0) delete process.env.MD_WORD_PREVIEW_PORT;
+    else process.env.MD_WORD_PREVIEW_PORT = String(codexSrv.port);
+
+    const directCodex = await executeTool('get_active_context', {}, null, { mcpAppsEnabled: true });
+    assert.equal(directCodex.ok && directCodex.syncedLive && directCodex.context.selection === 'codex-loopback-selection', true, JSON.stringify(directCodex));
+    assert.equal(resolve(directCodex.context.filePath), resolve(docA));
+
+    const directOther = await executeTool('get_active_context', {}, null, { mcpAppsEnabled: false });
+    assert.equal(directOther.ok && directOther.syncedLive && directOther.context.selection === 'other-newer-selection', true, JSON.stringify(directOther));
+
+    const stdioCodex = await runMcpRaw(multiDataDir, [
+      JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2026-01-26', capabilities: { extensions: { 'io.modelcontextprotocol/ui': { mimeTypes: ['text/html;profile=mcp-app'] } } } } }) + '\n',
+      JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'get_active_context', arguments: {} } }) + '\n',
+    ], codexPort > 0 ? { MD_WORD_PREVIEW_PORT: '' } : { MD_WORD_PREVIEW_PORT: String(codexSrv.port) });
+    assert.equal(stdioCodex.code, 0, stdioCodex.stderr);
+    const stdioCtx = JSON.parse(stdioCodex.stdout.trim().split(/\r?\n/).map((l) => JSON.parse(l)).find((m) => m.id === 2).result.content[0].text);
+    assert.equal(stdioCtx.ok && stdioCtx.syncedLive && stdioCtx.context.selection === 'codex-loopback-selection', true, JSON.stringify(stdioCtx));
+
+    await codexSrv.close({ forceAllConnections: true });
+    const fallbackCtx = await executeTool('get_active_context', {}, null, { mcpAppsEnabled: true });
+    assert.equal(fallbackCtx.ok && fallbackCtx.syncedLive && fallbackCtx.context.selection === 'other-newer-selection', true, JSON.stringify(fallbackCtx));
+  } finally {
+    if (prevEnv.dataDir === undefined) delete process.env.MD_WORD_PREVIEW_DATA_DIR;
+    else process.env.MD_WORD_PREVIEW_DATA_DIR = prevEnv.dataDir;
+    if (prevEnv.port === undefined) delete process.env.MD_WORD_PREVIEW_PORT;
+    else process.env.MD_WORD_PREVIEW_PORT = prevEnv.port;
+    if (prevEnv.apps === undefined) delete process.env.MD_WORD_PREVIEW_MCP_APPS;
+    else process.env.MD_WORD_PREVIEW_MCP_APPS = prevEnv.apps;
+    await codexSrv.close({ forceAllConnections: true }).catch(() => {});
+    if (otherSrv) await otherSrv.close({ forceAllConnections: true }).catch(() => {});
+  }
+  console.log('PASS [23] Live sidebar selection/block context sync (/api/context security + MCP get_active_context live/offline/multi-instance)');
 }
 
 async function testDocxTableMathAndFormulaAudit(root) {

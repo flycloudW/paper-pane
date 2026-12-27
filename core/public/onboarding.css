@@ -39,7 +39,8 @@
   background: rgba(15, 23, 42, 0.42);
   backdrop-filter: blur(5px); -webkit-backdrop-filter: blur(5px);
   display: flex; align-items: center; justify-content: center;
-  padding: 12px; box-sizing: border-box;
+  box-sizing: border-box;
+  padding: calc(12px + var(--sa-top, 0px)) calc(12px + var(--sa-right, 0px)) calc(12px + var(--sa-bottom, 0px) + var(--occ-bottom, 0px)) calc(12px + var(--sa-left, 0px));
 }
 
 @media (prefers-color-scheme: dark) {
@@ -126,7 +127,8 @@ body.vscode-high-contrast .onb-modal {
 
 .onb-modal.hidden { display: none !important; }
 .onb-card {
-  width: 100%; max-width: 520px; max-height: min(92vh, 660px);
+  width: 100%; max-width: 520px;
+  max-height: min(92vh, calc(100vh - 24px - var(--sa-top, 0px) - var(--sa-bottom, 0px) - var(--occ-bottom, 0px)), 660px);
   background: var(--onb-surface); color: var(--onb-text);
   border: 1px solid var(--onb-border-strong); border-radius: 14px;
   box-shadow: var(--onb-card-shadow);
@@ -409,7 +411,12 @@ body.vscode-high-contrast .onb-modal {
 .onb-btn-primary:hover:not(:disabled) { background: var(--onb-primary-hover); }
 
 @media (max-width: 440px) {
-  .onb-modal { padding: 8px; }
+  .onb-modal {
+    padding: calc(8px + var(--sa-top, 0px)) calc(8px + var(--sa-right, 0px)) calc(8px + var(--sa-bottom, 0px) + var(--occ-bottom, 0px)) calc(8px + var(--sa-left, 0px));
+  }
+  .onb-card {
+    max-height: min(92vh, calc(100vh - 16px - var(--sa-top, 0px) - var(--sa-bottom, 0px) - var(--occ-bottom, 0px)), 660px);
+  }
   .onb-head { padding: 10px 12px 9px; }
   .onb-body { padding: 8px 12px 12px; gap: 10px; }
   .onb-stage { padding: 9px; }
