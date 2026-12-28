@@ -1288,7 +1288,10 @@
     return ribbon;
   }
 
-  function createMathPopover(ctx, { onSync, onFocusAfterChip, onCopyDocxChip, onConvertDocxLatex, hasTokenInSurface }) {
+  function createMathPopover(ctx, {
+    onSync, onFocusAfterChip, onCopyDocxChip, onConvertDocxLatex, hasTokenInSurface,
+    onAllocDocxMathToken = null, allocNewTokenOnDocxEdit = false, onPopoverToggle = null,
+  }) {
     const pop = document.createElement('div');
     pop.className = 'wys-math-pop hidden';
     pop.tabIndex = -1;
@@ -1337,6 +1340,7 @@
       if (chipRef) chipRef.classList.remove('is-active');
       pop.classList.add('hidden');
       pop.textContent = '';
+      if (typeof onPopoverToggle === 'function') onPopoverToggle(false, null);
 
       let needsSync = false;
       const kind = chipRef && chipRef.dataset ? chipRef.dataset.wysKind : '';
@@ -1473,6 +1477,7 @@
       });
 
       pop.classList.remove('hidden');
+      if (typeof onPopoverToggle === 'function') onPopoverToggle(true, chip);
       focusMathInput(inp, isNew);
     };
 
@@ -1626,9 +1631,21 @@
             if (!res || res.ok === false || !res.ommlXml) {
               throw new Error((res && res.error) || '公式转换失败');
             }
-            if (ctx.extraOmmls) ctx.extraOmmls[token] = res.ommlXml;
-            if (ctx.extraMathmls) ctx.extraMathmls[token] = res.mathml || mmlFallback || '';
-            if (ctx.extraLatexs) ctx.extraLatexs[token] = nextTex;
+            let targetTok = token;
+            if (!isNew && allocNewTokenOnDocxEdit && /^⟦公式\d+⟧$/.test(token) && typeof onAllocDocxMathToken === 'function') {
+              const allocated = onAllocDocxMathToken();
+              if (!allocated) {
+                throw new Error('单次编辑最多同时修改/插入 32 个公式，请先点击「完成」保存后再继续');
+              }
+              targetTok = allocated;
+            }
+            if (ctx.extraOmmls) ctx.extraOmmls[targetTok] = res.ommlXml;
+            if (ctx.extraMathmls) ctx.extraMathmls[targetTok] = res.mathml || mmlFallback || '';
+            if (ctx.extraLatexs) ctx.extraLatexs[targetTok] = nextTex;
+            if (targetTok !== token) {
+              chip.dataset.wysToken = targetTok;
+              chip.title = `Word 原生公式 ${targetTok}（点击在框内直接编辑或复制）`;
+            }
             chip.dataset.wysLatex = nextTex;
             chip.innerHTML = (res.mathml ? ctx.sanitizeDocxMathHtml(res.mathml) : '') || ctx.renderInlineMathHtml(nextTex);
             isNewChip = false;
@@ -1673,6 +1690,7 @@
       });
 
       pop.classList.remove('hidden');
+      if (typeof onPopoverToggle === 'function') onPopoverToggle(true, chip);
       focusMathInput(inp, isNew);
     };
 
@@ -1732,7 +1750,9 @@
   function createWysiwygController(opts) {
     const {
       block, isDocx = false, isTex = false, initialRole = '',
-      allowInlineLatexInDocx = false, commitOnSave = true, trackChanges = null,
+      allowInlineLatexInDocx = false, allowEnterNewline = true, commitOnSave = true, trackChanges = null,
+      allocNewTokenOnDocxEdit = false, popoverHost = null, onPopoverToggle = null,
+      isDocxTokenInUse = null, onKeyDown = null,
       renderInlineMathHtml, sanitizeDocxMathHtml,
       inlineMaths = null, extraOmmls = null, extraMathmls = null, extraLatexs = null,
       bodyIndex = -1, docPath = '',
@@ -1756,6 +1776,7 @@
       const r = String(curRole || '').toLowerCase();
       return r ? /^h[1-4]$/.test(r) : meta.blockType === 'heading';
     };
+    const isSingleLineMode = () => !allowEnterNewline || isEffectiveHeading();
 
     const wrap = document.createElement('div');
     wrap.className = 'be-wysiwyg-wrap';
@@ -1765,7 +1786,7 @@
     surface.contentEditable = 'true';
     surface.spellcheck = false;
     surface.setAttribute('role', 'textbox');
-    surface.setAttribute('aria-multiline', isEffectiveHeading() ? 'false' : 'true');
+    surface.setAttribute('aria-multiline', isSingleLineMode() ? 'false' : 'true');
     surface.setAttribute('aria-label', '所见即所得正文编辑区');
 
     let mathPop = null;
@@ -1782,7 +1803,7 @@
     const syncNow = () => {
       if (mathPop) mathPop.closeIfDetached();
       if (trackChanges) pruneEmptyTcAddSpans();
-      const nextRaw = serializeSurfaceToRaw(surface, meta, { isHeading: isEffectiveHeading() });
+      const nextRaw = serializeSurfaceToRaw(surface, meta, { isHeading: isSingleLineMode() });
       const effRole = String(curRole || '').toLowerCase();
       const isEffParagraph = effRole === 'paragraph' || (!effRole && meta.blockType === 'paragraph');
       if (isEffParagraph) {
@@ -1810,7 +1831,11 @@
       onFocusAfterChip: focusAfterChip,
       onCopyDocxChip,
       onConvertDocxLatex,
+      onAllocDocxMathToken,
+      allocNewTokenOnDocxEdit,
+      onPopoverToggle,
       hasTokenInSurface: (token) => {
+        if (typeof isDocxTokenInUse === 'function' && isDocxTokenInUse(token)) return true;
         const chips = surface.querySelectorAll('.wys-docx-math-chip');
         for (let i = 0; i < chips.length; i++) {
           if (chips[i].dataset && chips[i].dataset.wysToken === token) return true;
@@ -1971,6 +1996,7 @@
 
     surface.addEventListener('keydown', (e) => {
       if (e.isComposing || e.keyCode === 229) return;
+      if (typeof onKeyDown === 'function' && onKeyDown(e) === true) return;
       if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey) {
         const k = e.key.toLowerCase();
         if (k === 'b') { e.preventDefault(); e.stopPropagation(); applyFormat('bold'); return; }
@@ -1988,7 +2014,7 @@
       }
       if (e.key === 'Enter') {
         e.preventDefault(); e.stopPropagation();
-        if (isEffectiveHeading()) return;
+        if (isSingleLineMode()) return;
         insertPlainTextAtCaret(surface, '\n');
         syncNow();
       }
@@ -2052,7 +2078,7 @@
           const range = getSafeRangeInSurface(surface);
           range.deleteContents();
           const frag = document.createDocumentFragment();
-          appendDocxPasteTokens(frag, textWithTokens, ctx, { collapseNewlines: isEffectiveHeading() });
+          appendDocxPasteTokens(frag, textWithTokens, ctx, { collapseNewlines: isSingleLineMode() });
           const last = frag.lastChild;
           range.insertNode(frag);
           if (last) {
@@ -2073,7 +2099,7 @@
       if (!cd) return;
       e.preventDefault();
       let plain = String(cd.getData('text/plain') || '').replace(/\r\n/g, '\n');
-      if (isEffectiveHeading()) plain = plain.replace(/\n+/g, ' ');
+      if (isSingleLineMode()) plain = plain.replace(/\n+/g, ' ');
       insertPlainTextAtCaret(surface, plain);
       syncNow();
     });
@@ -2084,7 +2110,7 @@
       if (!dt) return;
       let plain = String(dt.getData('text/plain') || '').replace(/\r\n/g, '\n');
       if (!plain) return;
-      if (isEffectiveHeading()) plain = plain.replace(/\n+/g, ' ');
+      if (isSingleLineMode()) plain = plain.replace(/\n+/g, ' ');
       if (typeof e.clientX === 'number' && typeof e.clientY === 'number') {
         try {
           let r = null;
@@ -2293,8 +2319,30 @@
       return syncFromRaw(curRaw);
     };
 
+    const openMathChipAt = (chipIdx = 0) => {
+      const chips = surface.querySelectorAll('.wys-docx-math-chip, .wys-math-chip');
+      const idx = Number.isInteger(chipIdx) && chipIdx >= 0 ? chipIdx : 0;
+      const chip = chips[idx] || chips[0];
+      if (!chip) return false;
+      if (chip.dataset.wysKind === 'docx-math') mathPop.openForDocxChip(chip);
+      else if (chip.dataset.wysKind === 'math') mathPop.openForMathChip(chip, { isNew: false });
+      else return false;
+      return true;
+    };
+
+    const destroy = () => {
+      mathPop.close({ revert: false, focusSurface: false });
+      if (popoverHost && mathPop.el && mathPop.el.parentNode === popoverHost) {
+        popoverHost.removeChild(mathPop.el);
+      }
+    };
+
     wrap.appendChild(surface);
-    wrap.appendChild(mathPop.el);
+    if (popoverHost && typeof popoverHost.appendChild === 'function') {
+      popoverHost.appendChild(mathPop.el);
+    } else {
+      wrap.appendChild(mathPop.el);
+    }
 
     return {
       el: wrap,
@@ -2307,12 +2355,14 @@
       insertRawAtCaret,
       resolveTcHunk,
       refreshTrackChanges,
+      openMathChipAt,
+      destroy,
       isPopOpen: () => mathPop.isOpen(),
       isPopCommitting: () => mathPop.isCommitting(),
       flushPopBeforeCommit: () => mathPop.flushBeforeCommit(),
       closePop: (closeOpts) => mathPop.close({ revert: false, focusSurface: false, ...(closeOpts || {}) }),
-      getSerialized: () => serializeSurfaceToRaw(surface, meta, { isHeading: isEffectiveHeading() }),
-      getSourceText: () => serializeSurfaceToRaw(surface, meta, { keepEmptyAffixes: true, isHeading: isEffectiveHeading() }),
+      getSerialized: () => serializeSurfaceToRaw(surface, meta, { isHeading: isSingleLineMode() }),
+      getSourceText: () => serializeSurfaceToRaw(surface, meta, { keepEmptyAffixes: true, isHeading: isSingleLineMode() }),
     };
   }
 

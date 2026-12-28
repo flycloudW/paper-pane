@@ -5,6 +5,7 @@ import base64
 import copy
 import html
 import json
+import math
 import os
 import posixpath
 import re
@@ -47,8 +48,9 @@ from docx_math import (
 from docx_spec import (
     _CAPTION_PREFIX_RE, _CAPTION_PROSE_PRED_RE, _apply_role_spec_to_p,
     _apply_sect_margins, _apply_tbl_spec, _detect_heading_level, _extract_header_text,
-    _is_docx_caption_p, _load_style_meta, _read_ppr_props, _read_rpr_props,
-    _resolve_style_ids, _set_rpr_from_spec, _twips_to_cm,
+    _is_docx_caption_p, _load_doc_default_sz_pt, _load_style_meta, _read_ppr_props,
+    _read_rpr_props, _resolve_style_ids, _resolve_table_font_size_pt,
+    _set_rpr_from_spec, _twips_to_cm,
     apply_spec_to_docx as _docx_spec_apply_spec_to_docx, extract_spec_from_docx,
 )
 from docx_diff import (
@@ -127,13 +129,19 @@ def _run_plain_text(r, *, include_sym: bool = False) -> str:
     return "".join(parts)
 
 
-def _iter_p_inline_nodes(container, *, include_soft: bool = False, depth: int = 0):
+def _iter_p_inline_nodes(
+    container, *, include_soft: bool = False, unwrap_single_omathpara: bool = False, depth: int = 0
+):
     if depth > 20:
         return
     for ch in container:
         loc = _local(ch.tag)
         if loc in ("r", "oMath"):
             yield ch
+        elif unwrap_single_omathpara and loc == "oMathPara":
+            sub_oms = [c for c in ch if _local(c.tag) == "oMath"]
+            if len(sub_oms) == 1:
+                yield sub_oms[0]
         elif include_soft and loc in ("hyperlink", "smartTag", "customXml", "oMathPara"):
             yield from _iter_p_inline_nodes(ch, include_soft=True, depth=depth + 1)
         elif include_soft and ch.tag == f"{MC}AlternateContent":
@@ -191,11 +199,15 @@ def _p_inline_html(p, is_heading: bool = False) -> str:
     return "".join(chunks)
 
 
-def _serialize_p_editable(p, is_heading: bool = False, *, include_soft: bool = False):
+def _serialize_p_editable(
+    p, is_heading: bool = False, *, include_soft: bool = False, unwrap_single_omathpara: bool = False
+):
     items = []
     inline_maths = []
     non_empty_flags = []
-    for ch in _iter_p_inline_nodes(p, include_soft=include_soft):
+    for ch in _iter_p_inline_nodes(
+        p, include_soft=include_soft, unwrap_single_omathpara=unwrap_single_omathpara
+    ):
         loc = _local(ch.tag)
         if loc == "oMath":
             idx = len(inline_maths) + 1
@@ -260,7 +272,7 @@ def _has_mixed_run_formatting(p) -> bool:
     return False
 
 
-def _classify_p_lock(el, *, allow_inline_math: bool = False):
+def _classify_p_lock(el, *, allow_inline_math: bool = False, allow_single_omathpara: bool = False):
     """Classify element protection as ('hard', reason), ('soft', reason), or ('', '')."""
     if (
         el.find(f".//{W}fldChar") is not None
@@ -304,8 +316,15 @@ def _classify_p_lock(el, *, allow_inline_math: bool = False):
         return ("hard", "含嵌入控件 / 子文档节点（强制保护，防破坏文档结构）")
     if el.find(f".//{W}permStart") is not None or el.find(f".//{W}permEnd") is not None:
         return ("hard", "含 Word 权限保护标记（强制保护，防破坏权限结构）")
-    if el.find(f".//{M}oMathPara") is not None:
-        return ("hard", "含 Word 独立公式（强制保护，防破坏 OMML）")
+    om_paras = el.findall(f".//{M}oMathPara")
+    if om_paras:
+        is_single_cell_omp = (
+            allow_single_omathpara
+            and len(om_paras) == 1
+            and len([c for c in om_paras[0] if _local(c.tag) == "oMath"]) == 1
+        )
+        if not is_single_cell_omp:
+            return ("hard", "含 Word 独立公式（强制保护，防破坏 OMML）")
     if not allow_inline_math and el.find(f".//{M}oMath") is not None:
         return ("hard", "含 Word 原生公式（表格内保护只读，防破坏 OMML）")
     if not allow_inline_math and _local(el.tag) == "p" and _has_mixed_run_formatting(el):
@@ -331,18 +350,77 @@ def _has_complex_inline(el, allow_inline_math: bool = False) -> str:
     return reason
 
 
-def _has_complex_table(tbl) -> str:
+def _p_has_visible_content(p) -> bool:
+    if _p_text(p).strip():
+        return True
+    return (
+        p.find(f".//{M}oMath") is not None
+        or p.find(f".//{M}oMathPara") is not None
+        or p.find(f".//{W}drawing") is not None
+        or p.find(f".//{W}object") is not None
+        or p.find(f".//{W}pict") is not None
+    )
+
+
+def _has_table_structure_lock(tbl) -> str:
     if tbl.find(f".//{W}tbl") is not None:
         return "含嵌套表格（保护只读）"
-    if tbl.find(f".//{W}gridSpan") is not None or tbl.find(f".//{W}vMerge") is not None or tbl.find(f".//{W}hMerge") is not None:
+    if (
+        tbl.find(f".//{W}gridSpan") is not None
+        or tbl.find(f".//{W}vMerge") is not None
+        or tbl.find(f".//{W}hMerge") is not None
+        or tbl.find(f".//{W}gridBefore") is not None
+        or tbl.find(f".//{W}gridAfter") is not None
+    ):
         return "含合并单元格（保护只读，防错位）"
+    trs = tbl.findall(f"{W}tr")
+    if not trs:
+        return "空表格（保护只读）"
+    col_counts = [len(tr.findall(f"{W}tc")) for tr in trs]
+    if not col_counts or min(col_counts) <= 0 or len(set(col_counts)) > 1:
+        return "含非规则行列结构（保护只读，防错位）"
+    return ""
+
+
+def _classify_table_cell(tc):
+    ps = tc.findall(f"{W}p")
+    if not ps:
+        return ("hard", "单元格缺少段落节点（保护只读）", None)
+    non_empty_ps = [p for p in ps if _p_has_visible_content(p)]
+    if len(non_empty_ps) > 1:
+        return ("hard", "含多段落单元格（该格只读）", None)
+    target_p = non_empty_ps[0] if len(non_empty_ps) == 1 else ps[0]
+    kind, reason = _classify_p_lock(tc, allow_inline_math=True, allow_single_omathpara=True)
+    if kind:
+        return ("hard", reason, target_p)
+    return ("", "", target_p)
+
+
+def _has_complex_table(tbl) -> str:
+    struct_reason = _has_table_structure_lock(tbl)
+    if struct_reason:
+        return struct_reason
+    first_cell_reason = ""
+    has_editable_cell = False
     for tc in tbl.findall(f"{W}tr/{W}tc"):
-        non_empty_ps = [p for p in tc.findall(f"{W}p") if _p_text(p).strip()]
-        if len(non_empty_ps) > 1:
-            return "含多段落单元格（保护只读）"
-        reason = _has_complex_inline(tc)
-        if reason:
-            return reason
+        ck, creason, _ = _classify_table_cell(tc)
+        if not ck:
+            has_editable_cell = True
+        elif not first_cell_reason:
+            first_cell_reason = creason
+    return "" if has_editable_cell else (first_cell_reason or "表格单元格均受保护只读")
+
+
+def _has_table_delete_lock(tbl) -> str:
+    struct_reason = _has_table_structure_lock(tbl)
+    if struct_reason:
+        return struct_reason
+    if tbl.find(f".//{M}oMath") is not None or tbl.find(f".//{M}oMathPara") is not None:
+        return "含 Word 原生公式（为防误删已禁止直接整表删除）"
+    for tc in tbl.findall(f"{W}tr/{W}tc"):
+        ck, creason, _ = _classify_table_cell(tc)
+        if ck:
+            return creason
     return ""
 
 
@@ -392,6 +470,7 @@ def parse_docx(docx_path: str) -> dict:
     with zipfile.ZipFile(abs_path, "r") as zin:
         rels = _load_rels(zin)
         style_meta = _load_style_meta(zin)
+        doc_default_sz_pt = _load_doc_default_sz_pt(zin)
         header_text = _extract_header_text(zin)
         doc_root = _parse_xml_safe(_read_zip_capped(zin, "word/document.xml"))
         body = doc_root.find(f"{W}body")
@@ -450,16 +529,48 @@ def parse_docx(docx_path: str) -> dict:
                     plain_lines.append(raw_eq)
                     continue
                 rows = []
+                plain_rows = []
                 cell_html_rows = []
+                cell_inline_maths = []
+                cell_locks = []
                 has_cell_html = False
+                has_cell_math = False
+                has_cell_lock = False
+                struct_reason = _has_table_structure_lock(child)
                 complex_reason = _has_complex_table(child)
-                for tr in child.findall(f"{W}tr"):
+                for r_i, tr in enumerate(trs):
                     row_cells = []
+                    row_plain = []
                     row_htmls = []
+                    row_ims = []
+                    row_locks = []
                     for tc in tr.findall(f"{W}tc"):
                         ps = tc.findall(f"{W}p")
-                        cell_txt = "\n".join(_p_text(p) for p in ps).strip()
-                        row_cells.append(cell_txt)
+                        plain_txt = "\n".join(_p_text(p) for p in ps).strip()
+                        row_plain.append(plain_txt)
+                        if not struct_reason:
+                            ck, creason, target_p = _classify_table_cell(tc)
+                        else:
+                            ck, creason, target_p = ("hard", struct_reason, None)
+                        if not ck and target_p is not None:
+                            cell_edit, ims, _ = _serialize_p_editable(
+                                target_p, is_heading=(r_i == 0), unwrap_single_omathpara=True
+                            )
+                            row_cells.append(cell_edit)
+                            compact_ims = [
+                                {"idx": im["idx"], "token": im["token"], "latex": im["latex"], "mathml": im["mathml"]}
+                                for im in ims
+                            ]
+                            if compact_ims:
+                                has_cell_math = True
+                            row_ims.append(compact_ims)
+                            row_locks.append("")
+                        else:
+                            row_cells.append(plain_txt)
+                            row_ims.append([])
+                            row_locks.append(creason or struct_reason)
+                            if creason:
+                                has_cell_lock = True
                         p_htmls = [_p_inline_html(p) for p in ps]
                         while p_htmls and not p_htmls[0].strip():
                             p_htmls.pop(0)
@@ -473,7 +584,10 @@ def parse_docx(docx_path: str) -> dict:
                             has_cell_html = True
                         row_htmls.append(cell_html)
                     rows.append(row_cells)
+                    plain_rows.append(row_plain)
                     cell_html_rows.append(row_htmls)
+                    cell_inline_maths.append(row_ims)
+                    cell_locks.append(row_locks)
                 pipe = _rows_to_pipe(rows)
                 tbl_blk = {
                     "bodyIndex": idx, "startLine": idx, "endLine": idx,
@@ -487,8 +601,15 @@ def parse_docx(docx_path: str) -> dict:
                 }
                 if has_cell_html:
                     tbl_blk["cellHtmlRows"] = cell_html_rows
+                if has_cell_math:
+                    tbl_blk["cellInlineMaths"] = cell_inline_maths
+                if not complex_reason and has_cell_lock:
+                    tbl_blk["cellLocks"] = cell_locks
+                tbl_sz_pt = _resolve_table_font_size_pt(child, style_meta, doc_default_sz_pt)
+                if isinstance(tbl_sz_pt, (int, float)) and not isinstance(tbl_sz_pt, bool) and math.isfinite(tbl_sz_pt):
+                    tbl_blk["tableFontSizePt"] = float(tbl_sz_pt)
                 blocks.append(tbl_blk)
-                plain_lines.append(pipe)
+                plain_lines.append(_rows_to_pipe(plain_rows))
                 continue
             if loc != "p":
                 continue
@@ -927,14 +1048,21 @@ def _replace_p_runs_preserving_props(
     flatten_soft: bool = False,
     style_meta: dict = None,
     extra_ommls: dict = None,
+    fallback_rpr=None,
+    unwrap_single_omathpara: bool = False,
+    allow_math_override: bool = True,
 ):
     dom_rpr = _select_dominant_rpr(
         p, parse_inline=parse_inline, is_heading=is_heading, include_soft=flatten_soft, style_meta=style_meta
     )
+    if dom_rpr is None and fallback_rpr is not None:
+        dom_rpr = copy.deepcopy(fallback_rpr)
 
     orig_maths = [
         copy.deepcopy(el)
-        for el in _iter_p_inline_nodes(p, include_soft=flatten_soft)
+        for el in _iter_p_inline_nodes(
+            p, include_soft=flatten_soft, unwrap_single_omathpara=unwrap_single_omathpara
+        )
         if _local(el.tag) == "oMath"
     ]
     keep_bookmarks_start, keep_bookmarks_end = _collect_p_bookmarks(p, include_soft=flatten_soft)
@@ -956,7 +1084,7 @@ def _replace_p_runs_preserving_props(
                 _append_text_run(p, ev[1], dom_rpr, bold=b, italic=itl, vert_align=va)
             elif ev[0] == "math":
                 mi, raw_tok, (b, itl, va) = ev[1], ev[2], ev[3]
-                if extra_ommls and raw_tok in extra_ommls:
+                if allow_math_override and extra_ommls and raw_tok in extra_ommls:
                     node = copy.deepcopy(extra_ommls[raw_tok])
                     _strip_bookmarks(node)
                     used_maths.add(mi)
@@ -982,16 +1110,82 @@ def _replace_p_runs_preserving_props(
         p.append(bm)
 
 
+def _select_table_cell_fallback_rpr(tbl, tr, tc, *, is_header_row: bool = False, style_meta: dict = None):
+    cands = [c for c in tr.findall(f"{W}tc") if c is not tc]
+    for other_tr in tbl.findall(f"{W}tr"):
+        if other_tr is not tr:
+            cands.extend(other_tr.findall(f"{W}tc"))
+    for cand_tc in cands:
+        for cand_p in cand_tc.findall(f"{W}p"):
+            rpr = _select_dominant_rpr(
+                cand_p, parse_inline=True, is_heading=is_header_row, style_meta=style_meta
+            )
+            if rpr is not None:
+                return rpr
+    return None
+
+
+def _split_pipe_table_line(line: str) -> list:
+    s = line.strip()
+    if s.startswith("|"):
+        s = s[1:]
+    if s.endswith("|"):
+        bs = 0
+        k = len(s) - 2
+        while k >= 0 and s[k] == "\\":
+            bs += 1
+            k -= 1
+        if bs % 2 == 0:
+            s = s[:-1]
+    cells = []
+    buf = []
+    i = 0
+    n = len(s)
+    while i < n:
+        ch = s[i]
+        if ch == "\\" and i + 1 < n:
+            if s[i + 1] == "|":
+                buf.append("|")
+                i += 2
+                continue
+            buf.append(ch)
+            buf.append(s[i + 1])
+            i += 2
+            continue
+        if ch == "$" and (i + 1 < n and s[i + 1] != "$"):
+            j = i + 1
+            end = -1
+            while j < n:
+                if s[j] == "\\" and j + 1 < n:
+                    j += 2
+                    continue
+                if s[j] == "$":
+                    if j > i + 1 and s[j - 1] not in (" ", "\t"):
+                        end = j
+                    break
+                j += 1
+            if end > i + 1:
+                buf.append(s[i : end + 1])
+                i = end + 1
+                continue
+        if ch == "|":
+            cells.append("".join(buf).strip())
+            buf = []
+            i += 1
+            continue
+        buf.append(ch)
+        i += 1
+    cells.append("".join(buf).strip())
+    return cells
+
+
 def _parse_pipe_table_text(pipe_text: str):
     raw_lines = [ln.strip() for ln in str(pipe_text or "").replace("\r\n", "\n").split("\n") if ln.strip()]
     rows = []
     for ln in raw_lines:
         if re.match(r"^\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)+\|?$", ln):
             continue
-        s = ln[1:] if ln.startswith("|") else ln
-        s = s[:-1] if s.endswith("|") else s
-        cells = [c.replace("\\|", "|").strip() for c in re.split(r"(?<!\\)\|", s)]
-        rows.append(cells)
+        rows.append(_split_pipe_table_line(ln))
     return rows
 
 
@@ -1278,7 +1472,7 @@ def patch_docx(docx_path: str, payload: dict, *, force=None) -> dict:
             raise ValueError("该段落包含页面分节符（控制页眉/页边距），为保护排版已禁止删除")
         if target.find(f".//{W}bookmarkStart") is not None or target.find(f".//{W}bookmarkEnd") is not None:
             raise ValueError("该块含交叉引用书签标记，为防止交叉引用失效已禁止删除")
-        if loc == "sdt" or (loc == "tbl" and _has_complex_table(target)):
+        if loc == "sdt" or (loc == "tbl" and _has_table_delete_lock(target)):
             raise ValueError("该块含 Word 保护对象（公式/域代码/目录/图片/批注/合并表），Phase 1 禁止直接删除")
         if loc == "p":
             lock_kind, _ = _classify_p_lock(target, allow_inline_math=True)
@@ -1325,22 +1519,66 @@ def patch_docx(docx_path: str, payload: dict, *, force=None) -> dict:
             tbl_reason = _has_complex_table(target)
             if tbl_reason:
                 raise ValueError(f"受保护表格不可直接改写: {tbl_reason}")
-            rows = payload.get("rows") if isinstance(payload.get("rows"), list) else _parse_pipe_table_text(payload.get("text") or "")
+            from_rows = isinstance(payload.get("rows"), list)
+            rows = payload.get("rows") if from_rows else _parse_pipe_table_text(payload.get("text") or "")
             trs = target.findall(f"{W}tr")
             if len(rows) != len(trs):
                 raise ValueError(f"表格行数不匹配（原表 {len(trs)} 行，提交 {len(rows)} 行）；Phase 1 仅支持原地改写已有单元格内容")
             for r_i, tr in enumerate(trs):
                 tcs = tr.findall(f"{W}tc")
-                if len(rows[r_i]) != len(tcs):
-                    raise ValueError(f"表格第 {r_i + 1} 行列数不匹配（原 {len(tcs)} 列，提交 {len(rows[r_i])} 列）")
+                if not isinstance(rows[r_i], list) or len(rows[r_i]) != len(tcs):
+                    got_n = len(rows[r_i]) if isinstance(rows[r_i], list) else 0
+                    raise ValueError(f"表格第 {r_i + 1} 行列数不匹配（原 {len(tcs)} 列，提交 {got_n} 列）")
+            pending_updates = []
             for r_i, tr in enumerate(trs):
                 tcs = tr.findall(f"{W}tc")
                 for c_i, tc in enumerate(tcs):
-                    ps = tc.findall(f"{W}p")
-                    if ps:
-                        _replace_p_runs_preserving_props(ps[0], str(rows[r_i][c_i]), parse_inline=False)
-            if spec and enforce_spec:
-                _apply_tbl_spec(target, spec)
+                    ck, creason, target_p = _classify_table_cell(tc)
+                    if not ck and target_p is not None:
+                        orig_txt, _, _ = _serialize_p_editable(
+                            target_p, is_heading=(r_i == 0), unwrap_single_omathpara=True
+                        )
+                    else:
+                        orig_txt = "\n".join(_p_text(p) for p in tc.findall(f"{W}p")).strip()
+                    raw_val = rows[r_i][c_i]
+                    new_txt = "" if raw_val is None else str(raw_val)
+                    unchanged = (new_txt == orig_txt) if from_rows else (new_txt.strip() == orig_txt.strip())
+                    if unchanged:
+                        continue
+                    if ck or target_p is None:
+                        raise ValueError(f"表格第 {r_i + 1} 行第 {c_i + 1} 列受保护只读，不可改写: {creason}")
+                    cell_text_out = new_txt
+                    cell_extra = extra_ommls
+                    if compile_latex_math:
+                        cell_text_out, merged_extra, compiled_count = compile_inline_latex_tokens(
+                            new_txt,
+                            extra_ommls=raw_extra,
+                            mathml_fallbacks=mathml_fallbacks,
+                            latex_to_omml_fn=latex_to_omml,
+                        )
+                        if compiled_count > 0:
+                            cell_extra = _parse_extra_ommls(
+                                merged_extra,
+                                max_items=MAX_EXTRA_OMML_ITEMS + MAX_INLINE_LATEX_SPANS,
+                            )
+                    pending_updates.append((r_i, tr, tc, target_p, cell_text_out, cell_extra))
+            if not pending_updates:
+                return {**parse_docx(abs_path), "noop": True}
+            for r_i, tr, tc, target_p, cell_text_out, cell_extra in pending_updates:
+                fb_rpr = _select_table_cell_fallback_rpr(
+                    target, tr, tc, is_header_row=(r_i == 0), style_meta=style_meta
+                )
+                _replace_p_runs_preserving_props(
+                    target_p,
+                    cell_text_out,
+                    parse_inline=True,
+                    is_heading=(r_i == 0),
+                    style_meta=style_meta,
+                    extra_ommls=cell_extra,
+                    fallback_rpr=fb_rpr,
+                    unwrap_single_omathpara=True,
+                    allow_math_override=False,
+                )
         else:
             raise ValueError(f"不支持修改该类型节点: {loc}")
     elif op == "update_math":

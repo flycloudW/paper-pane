@@ -1391,7 +1391,12 @@
     if (popHead) popHead.appendChild(modelRow);
 
     const popoverEl = railEl.querySelector('.rr-popover');
+    const popControlsEl = railEl.querySelector('.rr-pop-controls');
     const listEl = railEl.querySelector('.rr-pop-list');
+    const filterBarEl = document.createElement('div');
+    filterBarEl.className = 'rr-filter-bar hidden';
+    filterBarEl.setAttribute('role', 'tablist');
+    filterBarEl.setAttribute('aria-label', '右侧导览分类筛选');
     const staleBarEl = document.createElement('div');
     staleBarEl.className = 'rr-stale-bar hidden';
     staleBarEl.setAttribute('role', 'status');
@@ -1406,18 +1411,24 @@
     btnClearStale.textContent = '🧹 清理失效锚点';
     staleBarEl.appendChild(staleTextEl);
     staleBarEl.appendChild(btnClearStale);
-    if (popoverEl && listEl) popoverEl.insertBefore(staleBarEl, listEl);
+    if (popoverEl && listEl) {
+      popoverEl.insertBefore(filterBarEl, listEl);
+      popoverEl.insertBefore(staleBarEl, listEl);
+    }
 
     return {
       railEl,
       popoverEl,
       summaryEl: railEl.querySelector('#railSummary'),
       closeBtn: railEl.querySelector('.rr-close-btn'),
+      popControlsEl,
+      modelRowEl: modelRow,
       modeSel: railEl.querySelector('#railDispatchMode'),
       modelSel,
       btnRefreshModels,
       btnDispatch: railEl.querySelector('#btnRailDispatch'),
       btnAcceptAll: railEl.querySelector('#btnRailAcceptAll'),
+      filterBarEl,
       staleBarEl,
       staleTextEl,
       btnClearStale,
@@ -1454,15 +1465,44 @@
     let items = Array.isArray(opts.items) ? opts.items : [];
     let figureTags = opts.figureTags || {};
     let blockTags = opts.blockTags || {};
+    let integrityPlag = [];
+    let integrityAigc = [];
+    const loadSavedRailFilters = () => {
+      try {
+        const raw = typeof localStorage !== 'undefined' ? localStorage.getItem('pp_rail_filter_v1') : '';
+        if (raw) {
+          const p = JSON.parse(raw);
+          if (p && typeof p === 'object') {
+            return {
+              review: p.review !== false,
+              plag: p.plag !== false,
+              aigc: p.aigc !== false,
+              highOnly: Boolean(p.highOnly),
+            };
+          }
+        }
+      } catch {}
+      return { review: true, plag: true, aigc: true, highOnly: false };
+    };
+    const saveRailFilters = () => {
+      try {
+        if (typeof localStorage !== 'undefined') localStorage.setItem('pp_rail_filter_v1', JSON.stringify(railFilters));
+      } catch {}
+    };
+    let railFilters = loadSavedRailFilters();
     let activePendingIdx = 0;
     let activeProposalId = '';
     let activeEntryKey = '';
     let hoverOpen = false;
     let popoverPinned = false;
+    let destroyed = false;
     let leaveTimer = null;
     let flashTimer = null;
     let acceptAllArmedUntil = 0;
     let acceptAllTimer = null;
+    let scrollRaf = 0;
+    let jumpLockUntil = 0;
+    let scrollBoundEl = null;
     let cachedEntries = [];
     let cachedPending = [];
     let cachedStaleCount = 0;
@@ -1611,9 +1651,41 @@
         else if (p.anchor) coveredBlocks.add(p.anchor);
       }
 
+      const sheet = getSheetEl();
+      const blockOrder = new Map();
+      const bodyIdxOrder = new Map();
+      const figOrder = new Map();
+      const blockElOrder = new Map();
+      if (sheet) {
+        Array.from(sheet.querySelectorAll('.paper-block')).forEach((el, idx) => {
+          blockElOrder.set(el, idx);
+          if (el.dataset.anchor) blockOrder.set(el.dataset.anchor, idx);
+          if (el.dataset.figRel) figOrder.set(el.dataset.figRel, idx);
+          if (el.dataset.bodyIndex !== undefined && el.dataset.bodyIndex !== '') {
+            const bi = Number(el.dataset.bodyIndex);
+            if (Number.isInteger(bi) && bi >= 0 && !bodyIdxOrder.has(bi)) bodyIdxOrder.set(bi, idx);
+          }
+        });
+      }
+      const resolvePropDocOrd = (prop, cardEl, fallbackOrd) => {
+        if (cardEl && typeof cardEl.closest === 'function') {
+          const host = cardEl.closest('.paper-block');
+          if (host && blockElOrder.has(host)) return blockElOrder.get(host);
+        }
+        if (prop) {
+          if (prop.targetKind === 'figure' && prop.relSrc) {
+            const rk = normRelKey(prop.relSrc);
+            if (rk && figOrder.has(rk)) return figOrder.get(rk);
+          }
+          if (prop.anchor && blockOrder.has(prop.anchor)) return blockOrder.get(prop.anchor);
+          if (Number.isInteger(prop.bodyIndex) && bodyIdxOrder.has(prop.bodyIndex)) return bodyIdxOrder.get(prop.bodyIndex);
+        }
+        return fallbackOrd;
+      };
+
       const entries = [];
       let staleCount = 0;
-      ordered.forEach(({ prop }, i) => {
+      ordered.forEach(({ prop, cardEl }, i) => {
         const isStale = isPendingPropStale(prop);
         if (isStale) staleCount++;
         const fallbackTicket = isMainChatWorker(prop.workerLabel)
@@ -1626,6 +1698,8 @@
           tickKind: 'pending',
           isStale,
           pendingIdx: i,
+          docOrd: isStale ? (1e9 + i) : resolvePropDocOrd(prop, cardEl, 1e9 + i),
+          kindOrd: 0,
           ticketId: prop.ticketId || fallbackTicket,
           label: String(snippet).replace(/\s+/g, ' ').trim(),
           prop,
@@ -1640,21 +1714,14 @@
           kind: 'proposal',
           tickKind: 'rejected',
           pendingIdx: -1,
+          docOrd: resolvePropDocOrd(prop, null, 1e8 + i),
+          kindOrd: 1,
           ticketId: prop.ticketId || `R${i + 1}`,
           label: String(lastFb || prop.rationale || prop.relSrc || '已打回待重改').replace(/\s+/g, ' ').trim(),
           prop,
         });
       });
 
-      const sheet = getSheetEl();
-      const blockOrder = new Map();
-      const figOrder = new Map();
-      if (sheet) {
-        Array.from(sheet.querySelectorAll('.paper-block')).forEach((el, idx) => {
-          if (el.dataset.anchor) blockOrder.set(el.dataset.anchor, idx);
-          if (el.dataset.figRel) figOrder.set(el.dataset.figRel, idx);
-        });
-      }
       const pendingBlks = normalizeTagEntries(blockTags, 'block').filter((t) => !coveredBlocks.has(t.anchor));
       const pendingFigs = normalizeTagEntries(figureTags, 'figure').filter((t) => !coveredFigs.has(t.key));
       const mergedTags = [
@@ -1671,6 +1738,8 @@
           kind: 'tag',
           tickKind: t.status === 'doing' ? 'doing' : 'todo',
           pendingIdx: -1,
+          docOrd: t.ord,
+          kindOrd: 2,
           ticketId: badge,
           label: t.label,
           targetKind: t.targetKind,
@@ -1680,7 +1749,79 @@
           tagPayload: t,
         });
       }
-      return { ordered, rejectedCount: rejected.length, pendingTagCount: mergedTags.length, staleCount, entries };
+
+      const resolveIntegrityOrd = (item, fallbackOrd) => {
+        if (item && item.anchor && blockOrder.has(item.anchor)) return blockOrder.get(item.anchor);
+        if (item && Number.isInteger(item.bodyIndex) && item.bodyIndex >= 0 && bodyIdxOrder.has(item.bodyIndex)) {
+          return bodyIdxOrder.get(item.bodyIndex);
+        }
+        if (item && Number.isInteger(item.blockIdx) && item.blockIdx >= 0) return item.blockIdx;
+        return fallbackOrd;
+      };
+
+      const cleanCardSnippet = (s) => String(s || '').replace(/⟦(?:粘贴)?公式\d+⟧/g, '[公式]').replace(/\s+/g, ' ').trim();
+
+      integrityPlag.forEach((p, i) => {
+        if (!p || typeof p !== 'object') return;
+        const ratioNum = Number(p.ratio) || 0;
+        const pct = Math.round(ratioNum * 100);
+        const badge = p.hasOfficialReport ? '报告标红' : (pct > 0 ? `查重 ${pct}%` : '查重命中');
+        const snippet = cleanCardSnippet(p.snippet || (p.topHit && p.topHit.matchedText) || '相似段落');
+        entries.push({
+          key: `plag:${p.key || p.anchor || p.blockIdx || i}`,
+          kind: 'integrity_plag',
+          tickKind: 'plag',
+          isHigh: Boolean(p.hasOfficialReport || ratioNum >= 0.30),
+          pendingIdx: -1,
+          docOrd: resolveIntegrityOrd(p, 2e6 + i),
+          kindOrd: 3,
+          ticketId: badge,
+          subMeta: String(p.topSource || '').trim(),
+          label: snippet,
+          anchor: String(p.anchor || ''),
+          blockIdx: Number.isInteger(p.blockIdx) ? p.blockIdx : -1,
+          bodyIndex: Number.isInteger(p.bodyIndex) && p.bodyIndex >= 0 ? p.bodyIndex : null,
+          integrityPayload: p,
+        });
+      });
+
+      integrityAigc.forEach((a, i) => {
+        if (!a || typeof a !== 'object') return;
+        const pct = Math.round((Number(a.score) || 0) * 100);
+        const isHigh = String(a.level || '').toLowerCase() === 'high';
+        const badge = isHigh ? (pct > 0 ? `AI高危 ${pct}%` : 'AI高危') : (pct > 0 ? `AI中危 ${pct}%` : 'AI中危');
+        const clicheHint = Array.isArray(a.cliches) && a.cliches.length
+          ? `套话：${a.cliches.slice(0, 2).join('、')}`
+          : '';
+        const snippet = cleanCardSnippet(a.snippet || 'AI 风险段落');
+        entries.push({
+          key: `aigc:${a.key || a.anchor || a.blockIdx || i}`,
+          kind: 'integrity_aigc',
+          tickKind: 'aigc',
+          isHigh,
+          pendingIdx: -1,
+          docOrd: resolveIntegrityOrd(a, 2e6 + 5e4 + i),
+          kindOrd: 4,
+          ticketId: badge,
+          subMeta: clicheHint,
+          label: snippet,
+          anchor: String(a.anchor || ''),
+          blockIdx: Number.isInteger(a.blockIdx) ? a.blockIdx : -1,
+          bodyIndex: Number.isInteger(a.bodyIndex) && a.bodyIndex >= 0 ? a.bodyIndex : null,
+          integrityPayload: a,
+        });
+      });
+
+      entries.sort((a, b) => (a.docOrd - b.docOrd) || (a.kindOrd - b.kindOrd));
+      return {
+        ordered,
+        rejectedCount: rejected.length,
+        pendingTagCount: mergedTags.length,
+        plagCount: integrityPlag.length,
+        aigcCount: integrityAigc.length,
+        staleCount,
+        entries,
+      };
     }
 
     function resetAcceptAllBtn(pendingCount) {
@@ -1728,13 +1869,289 @@
     }
 
     function updateActiveVisuals() {
+      let activeTick = null;
       dom.ticksEl.querySelectorAll('.rr-tick').forEach((el) => {
-        el.classList.toggle('is-active', Boolean(activeEntryKey && el.dataset.entryKey === activeEntryKey));
+        const isAct = Boolean(activeEntryKey && el.dataset.entryKey === activeEntryKey);
+        el.classList.toggle('is-active', isAct);
+        if (isAct) activeTick = el;
       });
       dom.listEl.querySelectorAll('.rr-row').forEach((el) => {
         el.classList.toggle('is-active', Boolean(activeEntryKey && el.dataset.entryKey === activeEntryKey));
       });
+      if (activeTick && typeof activeTick.scrollIntoView === 'function' && dom.ticksEl.scrollHeight > dom.ticksEl.clientHeight) {
+        activeTick.scrollIntoView({ block: 'nearest' });
+      }
       updateStepperUi();
+    }
+
+    function getScrollContainer() {
+      const sheet = getSheetEl();
+      if (sheet && typeof sheet.closest === 'function') {
+        const sc = sheet.closest('.paper-canvas');
+        if (sc) return sc;
+      }
+      return typeof document !== 'undefined' ? document.getElementById('paperCanvas') : null;
+    }
+
+    function resolveEntryTargetEl(entry, sheet) {
+      if (!entry || !sheet) return null;
+      if (entry.kind === 'proposal' && entry.prop) {
+        const card = findCardElById(entry.prop.id);
+        if (card) return card;
+        const blocks = Array.from(sheet.querySelectorAll('.paper-block'));
+        if (entry.prop.targetKind === 'figure' && entry.prop.relSrc) {
+          const rk = normRelKey(entry.prop.relSrc);
+          const hit = blocks.find((n) => n.dataset.figRel === rk);
+          if (hit) return hit;
+        }
+        if (entry.prop.anchor) {
+          const hit = blocks.find((n) => n.dataset.anchor === entry.prop.anchor);
+          if (hit) return hit;
+        }
+        if (Number.isInteger(entry.prop.bodyIndex) && entry.prop.bodyIndex >= 0) {
+          const hit = blocks.find((n) => Number(n.dataset.bodyIndex) === entry.prop.bodyIndex);
+          if (hit) return hit;
+        }
+        return null;
+      }
+      if (entry.kind === 'integrity_plag' || entry.kind === 'integrity_aigc') {
+        const blocks = Array.from(sheet.querySelectorAll('.paper-block'));
+        if (entry.anchor) {
+          const hit = blocks.find((n) => n.dataset.anchor === entry.anchor);
+          if (hit) return hit;
+        }
+        if (Number.isInteger(entry.bodyIndex) && entry.bodyIndex >= 0) {
+          const hit = blocks.find((n) => Number(n.dataset.bodyIndex) === entry.bodyIndex);
+          if (hit) return hit;
+        }
+        if (Number.isInteger(entry.blockIdx) && entry.blockIdx >= 0) {
+          const hit = blocks.find((n) => Number(n.dataset.idx) === entry.blockIdx);
+          if (hit) return hit;
+        }
+        return null;
+      }
+      const blocks = Array.from(sheet.querySelectorAll('.paper-block'));
+      let hit = null;
+      if (entry.targetKind === 'figure' && entry.relKey) {
+        hit = blocks.find((n) => n.dataset.figRel === entry.relKey) || null;
+      } else if (entry.anchor) {
+        hit = blocks.find((n) => n.dataset.anchor === entry.anchor) || null;
+      }
+      return hit;
+    }
+
+    function syncActiveFromScroll({ force = false } = {}) {
+      if (destroyed || !cachedEntries.length || !isPaperSheetActiveAndMounted()) return;
+      if (!force && Date.now() < jumpLockUntil) return;
+      const sheet = getSheetEl();
+      const sc = getScrollContainer();
+      if (!sheet || !sc || typeof sc.getBoundingClientRect !== 'function') return;
+      const sr = sc.getBoundingClientRect();
+      if (!sr || sr.height <= 0) return;
+      const atTop = sc.scrollTop <= 8;
+      const atBottom = sc.scrollHeight > sc.clientHeight + 8 && (sc.scrollTop + sc.clientHeight >= sc.scrollHeight - 8);
+      const focusY = sr.top + sr.height * (atTop ? 0.22 : (atBottom ? 0.72 : 0.38));
+
+      let bestEntry = null;
+      let bestEdgeDist = Infinity;
+      let bestCenterDist = Infinity;
+      for (const entry of cachedEntries) {
+        if (!matchesRailFilter(entry)) continue;
+        const el = resolveEntryTargetEl(entry, sheet);
+        if (!el || typeof el.getBoundingClientRect !== 'function') continue;
+        const r = el.getBoundingClientRect();
+        if (!r || r.height <= 0) continue;
+        const edgeDist = (focusY >= r.top && focusY <= r.bottom)
+          ? 0
+          : Math.min(Math.abs(focusY - r.top), Math.abs(focusY - r.bottom));
+        const centerDist = Math.abs(focusY - (r.top + r.height / 2));
+        if (edgeDist < bestEdgeDist - 0.5 || (Math.abs(edgeDist - bestEdgeDist) <= 0.5 && centerDist < bestCenterDist)) {
+          bestEdgeDist = edgeDist;
+          bestCenterDist = centerDist;
+          bestEntry = entry;
+        }
+      }
+      if (!bestEntry) return;
+      const changed = bestEntry.key !== activeEntryKey;
+      if (changed) {
+        activeEntryKey = bestEntry.key;
+        if (bestEntry.kind === 'proposal' && bestEntry.tickKind === 'pending' && bestEntry.pendingIdx >= 0) {
+          activePendingIdx = bestEntry.pendingIdx;
+          activeProposalId = bestEntry.prop.id;
+        }
+        updateActiveVisuals();
+      }
+    }
+
+    function scheduleScrollSync() {
+      if (destroyed || scrollRaf) return;
+      const run = () => {
+        scrollRaf = 0;
+        syncActiveFromScroll({ force: false });
+      };
+      scrollRaf = typeof requestAnimationFrame === 'function' ? requestAnimationFrame(run) : setTimeout(run, 16);
+    }
+
+    function ensureScrollListener() {
+      const sc = getScrollContainer();
+      if (sc === scrollBoundEl) return;
+      if (scrollBoundEl) scrollBoundEl.removeEventListener('scroll', scheduleScrollSync);
+      scrollBoundEl = sc;
+      if (scrollBoundEl) scrollBoundEl.addEventListener('scroll', scheduleScrollSync, { passive: true });
+    }
+
+    function matchesRailFilter(entry) {
+      if (entry.kind === 'integrity_plag') {
+        if (!railFilters.plag) return false;
+        if (railFilters.highOnly && !entry.isHigh) return false;
+        return true;
+      }
+      if (entry.kind === 'integrity_aigc') {
+        if (!railFilters.aigc) return false;
+        if (railFilters.highOnly && !entry.isHigh) return false;
+        return true;
+      }
+      return Boolean(railFilters.review);
+    }
+
+    function notifyVisibilityFilters(hasIntegrity) {
+      if (typeof opts.onVisibilityFilterChange === 'function') {
+        try {
+          opts.onVisibilityFilterChange({
+            review: Boolean(railFilters.review),
+            plag: Boolean(railFilters.plag),
+            aigc: Boolean(railFilters.aigc),
+            highOnly: Boolean(railFilters.highOnly),
+            hasIntegrity: Boolean(hasIntegrity),
+          });
+        } catch {}
+      }
+    }
+
+    function renderFilterBar(reviewCount, plagCount, aigcCount) {
+      const bar = dom.filterBarEl;
+      if (!bar) return;
+      const hasIntegrity = plagCount > 0 || aigcCount > 0;
+      bar.classList.toggle('hidden', !hasIntegrity);
+      while (bar.firstChild) bar.removeChild(bar.firstChild);
+      if (!hasIntegrity) {
+        notifyVisibilityFilters(false);
+        return;
+      }
+      const toggles = [];
+      if (reviewCount > 0) toggles.push({ key: 'review', label: `审阅 ${reviewCount}`, cls: 'is-review', tip: '显示/隐藏审阅提案与待改标注' });
+      if (plagCount > 0) toggles.push({ key: 'plag', label: `查重 ${plagCount}`, cls: 'is-plag', tip: '显示/隐藏查重框卡与纸面查重下划线' });
+      if (aigcCount > 0) toggles.push({ key: 'aigc', label: `AI率 ${aigcCount}`, cls: 'is-aigc', tip: '显示/隐藏 AI 风险框卡与纸面左侧色条' });
+      for (const t of toggles) {
+        const on = Boolean(railFilters[t.key]);
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = `rr-filter-chip ${t.cls}${on ? ' is-active' : ' is-off'}`.trim();
+        btn.setAttribute('role', 'switch');
+        btn.setAttribute('aria-checked', on ? 'true' : 'false');
+        btn.dataset.filter = t.key;
+        btn.title = t.tip;
+        btn.textContent = `${on ? '✓ ' : ''}${t.label}`;
+        btn.onclick = (e) => {
+          e.stopPropagation();
+          railFilters[t.key] = !railFilters[t.key];
+          saveRailFilters();
+          render();
+        };
+        bar.appendChild(btn);
+      }
+      const highBtn = document.createElement('button');
+      highBtn.type = 'button';
+      highBtn.className = `rr-filter-chip is-high${railFilters.highOnly ? ' is-active' : ' is-off'}`;
+      highBtn.setAttribute('role', 'switch');
+      highBtn.setAttribute('aria-checked', railFilters.highOnly ? 'true' : 'false');
+      highBtn.dataset.filter = 'highOnly';
+      highBtn.title = '仅展示 AI 高危与高占比查重（≥30% / 官方标红）';
+      highBtn.textContent = railFilters.highOnly ? '✓ 仅高危' : '仅高危';
+      highBtn.onclick = (e) => {
+        e.stopPropagation();
+        railFilters.highOnly = !railFilters.highOnly;
+        saveRailFilters();
+        render();
+      };
+      bar.appendChild(highBtn);
+
+      const isNarrowed = toggles.some((t) => !railFilters[t.key]) || railFilters.highOnly;
+      if (isNarrowed) {
+        const rst = document.createElement('button');
+        rst.type = 'button';
+        rst.className = 'rr-filter-reset';
+        rst.dataset.filter = 'reset';
+        rst.textContent = '全显';
+        rst.title = '恢复显示全部类别';
+        rst.onclick = (e) => {
+          e.stopPropagation();
+          railFilters = { review: true, plag: true, aigc: true, highOnly: false };
+          saveRailFilters();
+          render();
+        };
+        bar.appendChild(rst);
+      }
+      notifyVisibilityFilters(true);
+    }
+
+    function buildIntegrityCardRow(entry, isAct) {
+      const isPlag = entry.kind === 'integrity_plag';
+      const card = document.createElement('div');
+      card.className = `rr-row rr-row-box rr-row-${entry.tickKind}${entry.isHigh ? ' is-high' : ''}${isAct ? ' is-active' : ''}`;
+      card.setAttribute('role', 'button');
+      card.tabIndex = 0;
+      card.dataset.entryKey = entry.key;
+      card.title = entry.subMeta ? `${entry.ticketId} · ${entry.subMeta}\n${entry.label}` : `${entry.ticketId} · ${entry.label}`;
+
+      const top = document.createElement('div');
+      top.className = 'rr-box-top';
+      const left = document.createElement('span');
+      left.className = 'rr-box-badges';
+      const dot = document.createElement('span');
+      dot.className = `rr-dot rr-dot-${entry.tickKind}`;
+      const bdg = document.createElement('span');
+      bdg.className = `rr-badge rr-badge-${entry.tickKind}`;
+      bdg.textContent = entry.ticketId;
+      left.appendChild(dot);
+      left.appendChild(bdg);
+      top.appendChild(left);
+
+      if (typeof opts.onDispatchIntegrity === 'function') {
+        const qBtn = document.createElement('button');
+        qBtn.type = 'button';
+        qBtn.className = `rr-quick-btn rr-quick-${entry.tickKind}`;
+        qBtn.textContent = isPlag ? '⚡ 降重' : '⚡ 降AI';
+        qBtn.title = isPlag ? '发给主对话降重改写' : '发给主对话降AI润色';
+        qBtn.onclick = (e) => {
+          e.stopPropagation();
+          opts.onDispatchIntegrity(entry);
+        };
+        top.appendChild(qBtn);
+      }
+      card.appendChild(top);
+
+      if (entry.subMeta) {
+        const meta = document.createElement('div');
+        meta.className = 'rr-box-meta';
+        meta.textContent = isPlag ? `来源：${entry.subMeta}` : entry.subMeta;
+        card.appendChild(meta);
+      }
+
+      const txt = document.createElement('div');
+      txt.className = 'rr-box-snippet';
+      txt.textContent = entry.label;
+      card.appendChild(txt);
+
+      card.onclick = (e) => { e.stopPropagation(); activateEntry(entry, true); };
+      card.onkeydown = (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          e.stopPropagation();
+          activateEntry(entry, true);
+        }
+      };
+      return card;
     }
 
     function render() {
@@ -1761,9 +2178,24 @@
       if (dom.modeSel && typeof opts.getDispatchMode === 'function') {
         dom.modeSel.value = opts.getDispatchMode();
       }
+      const reviewCount = pendingN + built.pendingTagCount + built.rejectedCount;
+      const plagCount = built.plagCount || 0;
+      const aigcCount = built.aigcCount || 0;
+      const hasIntegrity = plagCount > 0 || aigcCount > 0;
+      renderFilterBar(reviewCount, plagCount, aigcCount);
+      if (dom.popoverEl) dom.popoverEl.classList.toggle('has-integrity', hasIntegrity);
+      const hideReviewDispatch = hasIntegrity && (reviewCount === 0 || !railFilters.review);
+      if (dom.popControlsEl) dom.popControlsEl.classList.toggle('hidden', hideReviewDispatch);
+      if (dom.modelRowEl) dom.modelRowEl.classList.toggle('hidden', hideReviewDispatch);
       if (dom.summaryEl) {
-        const rejTxt = built.rejectedCount ? ` · 打回 ${built.rejectedCount}` : '';
-        dom.summaryEl.textContent = `待验收 ${pendingN} · 待改 ${built.pendingTagCount}${rejTxt}`;
+        const parts = [];
+        if (reviewCount > 0 || !hasIntegrity) {
+          parts.push(`待验收 ${pendingN}`, `待改 ${built.pendingTagCount}`);
+          if (built.rejectedCount) parts.push(`打回 ${built.rejectedCount}`);
+        }
+        if (plagCount > 0) parts.push(`查重 ${plagCount}`);
+        if (aigcCount > 0) parts.push(`AI风险 ${aigcCount}`);
+        dom.summaryEl.textContent = parts.join(' · ');
       }
       const staleCount = built.staleCount || 0;
       cachedStaleCount = staleCount;
@@ -1773,15 +2205,27 @@
         dom.btnClearStale.classList.toggle('hidden', !hasStale);
         if (hasStale) dom.staleTextEl.textContent = `发现 ${staleCount} 处失效锚点`;
       }
+      const visibleEntries = cachedEntries.filter(matchesRailFilter);
       dom.ticksEl.innerHTML = '';
       dom.listEl.innerHTML = '';
-      if (!cachedEntries.length) {
+      if (!visibleEntries.length) {
+        if (cachedEntries.length > 0) {
+          const ph = document.createElement('button');
+          ph.type = 'button';
+          ph.className = 'rr-tick rr-tick-muted';
+          ph.title = '当前已按筛选隐藏全部条目，点击展开筛选栏';
+          ph.setAttribute('aria-label', ph.title);
+          ph.onclick = (e) => { e.stopPropagation(); togglePopover(true); };
+          dom.ticksEl.appendChild(ph);
+        }
         const empty = document.createElement('div');
         empty.className = 'rr-empty';
-        empty.textContent = '暂无待审阅提案或待改标注。\n主对话/子代理提交改稿提案后，或悬停段落/插图点「标记待改」即可在此定位。';
+        empty.textContent = cachedEntries.length > 0
+          ? '当前筛选条件下暂无展示项，可勾选上方类别或点击全显。'
+          : '暂无待审阅提案或待改标注。\n主对话/子代理提交改稿提案后，或悬停段落/插图点「标记待改」即可在此定位。';
         dom.listEl.appendChild(empty);
       } else {
-        for (const entry of cachedEntries) {
+        for (const entry of visibleEntries) {
           const isAct = Boolean(activeEntryKey && entry.key === activeEntryKey);
           const isStale = Boolean(entry.isStale);
           const tick = document.createElement('button');
@@ -1792,6 +2236,11 @@
           tick.setAttribute('aria-label', tick.title);
           tick.onclick = (e) => { e.stopPropagation(); activateEntry(entry, false); };
           dom.ticksEl.appendChild(tick);
+
+          if (entry.kind === 'integrity_plag' || entry.kind === 'integrity_aigc') {
+            dom.listEl.appendChild(buildIntegrityCardRow(entry, isAct));
+            continue;
+          }
 
           const row = document.createElement('button');
           row.type = 'button';
@@ -1815,6 +2264,8 @@
       }
       syncPopoverOpenClass();
       updateStepperUi();
+      ensureScrollListener();
+      scheduleScrollSync();
     }
 
     function pulseTargetEl(el) {
@@ -1885,6 +2336,7 @@
       const item = ordered[activePendingIdx];
       activeProposalId = item.prop.id;
       activeEntryKey = `prop:${item.prop.id}`;
+      jumpLockUntil = Date.now() + 450;
       jumpToProposalTarget(item.prop);
       updateActiveVisuals();
       return true;
@@ -1947,13 +2399,30 @@
       return false;
     }
 
+    function jumpToIntegrityEntry(entry) {
+      if (!entry) return false;
+      if (typeof opts.onJumpIntegrity === 'function') {
+        const ok = opts.onJumpIntegrity(entry);
+        if (ok !== false) return true;
+      }
+      const target = resolveEntryTargetEl(entry, getSheetEl());
+      if (!target) return false;
+      pulseTargetEl(target);
+      return true;
+    }
+
     function activateEntry(entry, fromPopoverRow) {
       if (!entry) return;
+      jumpLockUntil = Date.now() + 450;
       if (entry.kind === 'proposal' && entry.tickKind === 'pending') {
         jumpToIndex(entry.pendingIdx >= 0 ? entry.pendingIdx : 0);
       } else if (entry.kind === 'proposal') {
         activeEntryKey = entry.key;
         jumpToProposalTarget(entry.prop);
+        updateActiveVisuals();
+      } else if (entry.kind === 'integrity_plag' || entry.kind === 'integrity_aigc') {
+        activeEntryKey = entry.key;
+        jumpToIntegrityEntry(entry);
         updateActiveVisuals();
       } else {
         activeEntryKey = entry.key;
@@ -2136,14 +2605,24 @@
     document.addEventListener('click', onDocClick);
     document.addEventListener('keydown', onDocKeydown);
     document.addEventListener('paperpane:proposal-step', onProposalStep);
+    window.addEventListener('resize', scheduleScrollSync, { passive: true });
+    ensureScrollListener();
 
-    let destroyed = false;
     function destroy() {
       if (destroyed) return;
       destroyed = true;
       clearTimeout(leaveTimer);
       clearTimeout(flashTimer);
       clearTimeout(acceptAllTimer);
+      if (scrollRaf) {
+        if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(scrollRaf);
+        else clearTimeout(scrollRaf);
+        scrollRaf = 0;
+      }
+      if (scrollBoundEl) {
+        scrollBoundEl.removeEventListener('scroll', scheduleScrollSync);
+        scrollBoundEl = null;
+      }
       leaveTimer = null;
       flashTimer = null;
       acceptAllTimer = null;
@@ -2158,6 +2637,7 @@
       document.removeEventListener('click', onDocClick);
       document.removeEventListener('keydown', onDocKeydown);
       document.removeEventListener('paperpane:proposal-step', onProposalStep);
+      window.removeEventListener('resize', scheduleScrollSync);
       if (dom.railEl.__rqDestroy === destroy) delete dom.railEl.__rqDestroy;
       if (mountHost && mountHost.__rqDestroy === destroy) delete mountHost.__rqDestroy;
       if (stepperEl) stepperEl.onclick = null;
@@ -2193,12 +2673,42 @@
       figureTags = nextFigTags || {};
       blockTags = nextBlkTags || {};
       render();
+      if (typeof requestAnimationFrame === 'function') {
+        requestAnimationFrame(() => {
+          if (destroyed) return;
+          const built = buildRailEntries();
+          const orderChanged = built.entries.length !== cachedEntries.length
+            || built.entries.some((e, i) => !cachedEntries[i] || e.key !== cachedEntries[i].key);
+          if (orderChanged) render();
+          else syncActiveFromScroll({ force: false });
+        });
+      }
+    }
+
+    function setIntegrityFindings(payload) {
+      const src = payload && typeof payload === 'object' ? payload : {};
+      const visible = src.visible !== false;
+      integrityPlag = visible && Array.isArray(src.plagItems) ? src.plagItems.slice() : [];
+      integrityAigc = visible && Array.isArray(src.aigcItems) ? src.aigcItems.slice() : [];
+      render();
+      if (typeof requestAnimationFrame === 'function') {
+        requestAnimationFrame(() => {
+          if (destroyed) return;
+          const built = buildRailEntries();
+          const orderChanged = built.entries.length !== cachedEntries.length
+            || built.entries.some((e, i) => !cachedEntries[i] || e.key !== cachedEntries[i].key);
+          if (orderChanged) render();
+          else syncActiveFromScroll({ force: false });
+        });
+      }
     }
 
     function clear() {
       items = [];
       figureTags = {};
       blockTags = {};
+      integrityPlag = [];
+      integrityAigc = [];
       activePendingIdx = 0;
       activeProposalId = '';
       activeEntryKey = '';
@@ -2261,6 +2771,7 @@
       isPopoverOpen,
       setProposals,
       setTags,
+      setIntegrityFindings,
       refreshStaleState,
       setAgentModels,
       setModelsRefreshing,

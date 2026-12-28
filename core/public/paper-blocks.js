@@ -344,7 +344,11 @@
       return renderTableHtml(blk.raw || '', caretPos, {
         isDocx: true,
         cellHtmlRows: Array.isArray(blk.cellHtmlRows) ? blk.cellHtmlRows : null,
+        cellInlineMaths: Array.isArray(blk.cellInlineMaths) ? blk.cellInlineMaths : null,
+        extraMathmls,
+        extraLatexs,
         bodyIndex: Number.isInteger(blk.bodyIndex) ? blk.bodyIndex : null,
+        tableFontSizePt: blk.tableFontSizePt,
       });
     }
     const im = blk.inlineMaths || null;
@@ -1288,7 +1292,66 @@
     ta.focus();
   }
 
-  function renderTableHtml(raw, caretPos = -1, { isDocx = false, cellHtmlRows = null, bodyIndex = null } = {}) {
+  function findDocxInlineLatexSpans(text) {
+    const src = String(text ?? '').replace(/\r\n/g, '\n');
+    const spans = [];
+    for (let i = 0; i < src.length; i++) {
+      if (src[i] === '⟦') {
+        DOCX_ANY_FORMULA_STICKY_RE.lastIndex = i;
+        const dm = DOCX_ANY_FORMULA_STICKY_RE.exec(src);
+        if (dm) { i += dm[0].length - 1; continue; }
+      }
+      if (src[i] === '\\' && src[i + 1] === '$' && !hasOddPrecedingBackslashes(src, i)) { i++; continue; }
+      if (src[i] === '$' && src[i + 1] === '$' && !hasOddPrecedingBackslashes(src, i)) {
+        const end = findClosingSingleLineDelim(src, i + 2, '$$');
+        if (end > i + 2) {
+          const tex = src.slice(i + 2, end).trim();
+          if (tex) spans.push({ start: i, end: end + 2, tex });
+          i = end + 1;
+          continue;
+        }
+        while (i + 1 < src.length && src[i + 1] === '$') i++;
+        continue;
+      }
+      if (src[i] === '\\' && src[i + 1] === '[' && !hasOddPrecedingBackslashes(src, i)) {
+        const end = findClosingSingleLineDelim(src, i + 2, '\\]');
+        if (end > i + 2) {
+          const tex = src.slice(i + 2, end).trim();
+          if (tex) spans.push({ start: i, end: end + 2, tex });
+          i = end + 1;
+          continue;
+        }
+      }
+      if (src[i] === '\\' && src[i + 1] === '(' && !hasOddPrecedingBackslashes(src, i)) {
+        const end = findClosingSingleLineDelim(src, i + 2, '\\)');
+        if (end > i + 2) {
+          const tex = src.slice(i + 2, end).trim();
+          if (tex) spans.push({ start: i, end: end + 2, tex });
+          i = end + 1;
+          continue;
+        }
+      }
+      if (src[i] === '$' && src[i + 1] !== '$') {
+        const end = findClosingInlineDollar(src, i);
+        if (end > i + 1) {
+          const tex = src.slice(i + 1, end).trim();
+          if (tex) spans.push({ start: i, end: end + 1, tex });
+          i = end;
+          continue;
+        }
+      }
+    }
+    return spans;
+  }
+
+  function renderTableHtml(raw, caretPos = -1, {
+    isDocx = false, cellHtmlRows = null, cellInlineMaths = null,
+    extraMathmls = null, extraLatexs = null, bodyIndex = null, tableFontSizePt = null,
+  } = {}) {
+    const pt = Number(tableFontSizePt);
+    const tblStyleAttr = (Number.isFinite(pt) && pt >= 6 && pt <= 36)
+      ? ` style="--paper-table-size:${((pt * 96) / 72).toFixed(2)}px"`
+      : '';
     if (isDocx && caretPos < 0 && Array.isArray(cellHtmlRows) && cellHtmlRows.length > 0) {
       const lines = String(raw || '').split(/\r?\n/).filter((l) => l.trim());
       const rawHasPipe = lines.length >= 2 && isTableSep(lines[1]);
@@ -1317,17 +1380,17 @@
           return renderDocxPlain(fallbackPlain || '', -1, null, bodyIndex);
         };
         const ths = Array.from({ length: colCount }, (_, i) => (
-          `<th style="text-align:${aligns[i] || 'center'}">${renderDocxCell(headCells[i], fbHeader[i] || '')}</th>`
+          `<th data-tbl-row="0" data-tbl-col="${i}" style="text-align:${aligns[i] || 'center'}">${renderDocxCell(headCells[i], fbHeader[i] || '')}</th>`
         )).join('');
         const bodyRows = cellHtmlRows.slice(1).map((rowCells, rIdx) => {
           const rowArr = Array.isArray(rowCells) ? rowCells : [];
           const fbRow = fbBodyRows[rIdx] || [];
           const tds = Array.from({ length: colCount }, (_, i) => (
-            `<td style="text-align:${aligns[i] || 'left'}">${renderDocxCell(rowArr[i], fbRow[i] || '')}</td>`
+            `<td data-tbl-row="${rIdx + 1}" data-tbl-col="${i}" style="text-align:${aligns[i] || 'left'}">${renderDocxCell(rowArr[i], fbRow[i] || '')}</td>`
           )).join('');
           return `<tr>${tds}</tr>`;
         }).join('');
-        return `<div class="paper-table-wrap"><table class="paper-table"><thead><tr>${ths}</tr></thead><tbody>${bodyRows}</tbody></table></div>`;
+        return `<div class="paper-table-wrap"><table class="paper-table"${tblStyleAttr}><thead><tr>${ths}</tr></thead><tbody>${bodyRows}</tbody></table></div>`;
       }
     }
     const rawLines = raw.split(/\r?\n/);
@@ -1354,19 +1417,26 @@
       if (c.endsWith(':')) return 'right';
       return 'left';
     });
+    const renderCellInner = (txt, rIdx, cIdx) => {
+      if (!isDocx) return renderInline(txt);
+      const cellIms = (Array.isArray(cellInlineMaths) && Array.isArray(cellInlineMaths[rIdx]))
+        ? cellInlineMaths[rIdx][cIdx]
+        : null;
+      return renderDocxRichInline(txt, cellIms, bodyIndex, extraMathmls, extraLatexs, { allowInlineLatex: true });
+    };
     const ths = headers.map((h, i) => {
       const act = caretRow === 0 && caretCol === i ? ' class="caret-cell"' : '';
-      return `<th${act} style="text-align:${aligns[i] || 'center'}">${renderInline(h)}</th>`;
+      return `<th${act} data-tbl-row="0" data-tbl-col="${i}" style="text-align:${aligns[i] || 'center'}">${renderCellInner(h, 0, i)}</th>`;
     }).join('');
     const rows = lines.slice(2).map((ln, rIdx) => {
       const cols = splitTableRow(ln, { unescapePipes: true, isDocx });
       const tds = headers.map((_, i) => {
         const act = caretRow === rIdx + 2 && caretCol === i ? ' class="caret-cell"' : '';
-        return `<td${act} style="text-align:${aligns[i] || 'left'}">${renderInline(cols[i] || '')}</td>`;
+        return `<td${act} data-tbl-row="${rIdx + 1}" data-tbl-col="${i}" style="text-align:${aligns[i] || 'left'}">${renderCellInner(cols[i] || '', rIdx + 1, i)}</td>`;
       }).join('');
       return `<tr>${tds}</tr>`;
     }).join('');
-    return `<div class="paper-table-wrap"><table class="paper-table"><thead><tr>${ths}</tr></thead><tbody>${rows}</tbody></table></div>`;
+    return `<div class="paper-table-wrap"><table class="paper-table"${tblStyleAttr}><thead><tr>${ths}</tr></thead><tbody>${rows}</tbody></table></div>`;
   }
 
   function renderBlockHtml(block, caretPos = -1) {
@@ -1428,6 +1498,9 @@
     const p = preset || {};
     const bodySz = Number(p.body_size_pt) || 12;
     const bodyPx = (bodySz * 96) / 72;
+    const rawTblSz = Number(p.table_size_pt);
+    const tableSz = (Number.isFinite(rawTblSz) && rawTblSz >= 6 && rawTblSz <= 36) ? rawTblSz : 10.5;
+    const tablePx = (tableSz * 96) / 72;
     const lh = p.line_spacing_type === 'exact'
       ? `${((Number(p.line_spacing_val) || 20) * 96) / 72}px`
       : String(Number(p.line_spacing_val) || 1.5);
@@ -1438,6 +1511,7 @@
     sheetEl.style.setProperty('--paper-font-h2', mapFontFamily((p.h2 && p.h2.font_cn) || 'SimHei', p.body_font_en || 'Times New Roman'));
     sheetEl.style.setProperty('--paper-font-h3', mapFontFamily((p.h3 && p.h3.font_cn) || 'SimHei', p.body_font_en || 'Times New Roman'));
     sheetEl.style.setProperty('--paper-body-size', `${bodyPx.toFixed(2)}px`);
+    sheetEl.style.setProperty('--paper-table-size', `${tablePx.toFixed(2)}px`);
     sheetEl.style.setProperty('--paper-line-height', lh);
     sheetEl.style.setProperty('--paper-indent', indent);
     sheetEl.style.setProperty('--paper-h1-size', `${(((p.h1 && p.h1.size_pt) || 16) * 96 / 72).toFixed(2)}px`);
@@ -1557,7 +1631,7 @@
     spliceBlockText, insertAfterBlockText, deleteBlockText, smartJoinParagraphs, mergeBlocksText, mergeArbitraryParagraphsText, moveBlockText,
     escHtml, renderKatex, renderInline, renderRichSnippetHtml,
     hasOddPrecedingBackslashes, stripDisplayMathDelimiters,
-    expandDocxFormulaTokensToLatex, extractInlineLatexExpressions,
+    expandDocxFormulaTokensToLatex, extractInlineLatexExpressions, findDocxInlineLatexSpans,
     findClosingInlineDollar, unescapeCellPipesOutsideMath, splitTableRow, parsePipeTableModel, escapePipeCell, serializePipeTableModel,
     clampWrapBounds, applyInlineWrap, renderTableHtml, renderBlockHtml, mapFontFamily, applyPresetStyle,
     parseImageMeta, normRelKey, normalizeBlockRaw, computeBlockAnchor, makeBlockSnippet, computeFileBlockAnchors, formatRevisionPrompt,

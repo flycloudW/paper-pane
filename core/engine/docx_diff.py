@@ -48,7 +48,31 @@ def _make_docx_replace_hunk(hunk_idx: int, snap_blk: dict, cur_blk: dict) -> dic
             revertible = bool(editable or soft_locked)
     elif cur_type == "table" and snap_type == "table":
         if editable and bool(snap_blk.get("editable")) and _same_table_shape(snap_blk.get("rows"), cur_blk.get("rows")):
-            revertible = True
+            snap_ims = snap_blk.get("cellInlineMaths") or []
+            cur_ims = cur_blk.get("cellInlineMaths") or []
+            cur_locks = cur_blk.get("cellLocks") or []
+            snap_rows = snap_blk.get("rows") or []
+            cur_rows = cur_blk.get("rows") or []
+            cell_blocked = False
+            for r_i, (s_row, c_row) in enumerate(zip(snap_rows, cur_rows)):
+                for c_i, (s_val, c_val) in enumerate(zip(s_row, c_row)):
+                    s_cnt = len(snap_ims[r_i][c_i]) if r_i < len(snap_ims) and c_i < len(snap_ims[r_i]) else 0
+                    c_cnt = len(cur_ims[r_i][c_i]) if r_i < len(cur_ims) and c_i < len(cur_ims[r_i]) else 0
+                    if s_cnt > c_cnt:
+                        cell_blocked = True
+                        lock_reason = "该表格内联公式已被删改，需使用整篇恢复"
+                        break
+                    c_lock = cur_locks[r_i][c_i] if r_i < len(cur_locks) and c_i < len(cur_locks[r_i]) else ""
+                    if c_lock and str(s_val) != str(c_val):
+                        cell_blocked = True
+                        lock_reason = f"该表格受保护单元格已变动（{c_lock}），需使用整篇恢复"
+                        break
+                if cell_blocked:
+                    break
+            if cell_blocked:
+                editable, soft_locked, hard_locked, revertible = False, False, True, False
+            else:
+                revertible = True
         else:
             editable, soft_locked, hard_locked, revertible = False, False, True, False
             lock_reason = str(cur_blk.get("lockReason") or "表格行列结构已变化或受保护，需使用整篇恢复")

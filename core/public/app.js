@@ -237,6 +237,7 @@
   let paperEditor = null;
   let historyPanel = null;
   let formatChecker = null;
+  let integrityPanel = null;
   let reviewQueue = null;
   let outlineRail = null;
   let pythonEnvUi = null;
@@ -636,6 +637,7 @@
       readingScrollState.filePath = data.path;
     }
     if (formatChecker) formatChecker.close();
+    if (integrityPanel && integrityPanel.onDocumentChanged) integrityPanel.onDocumentChanged(data.path);
     closeMoreMenu();
     closeAgentModelPopover();
     syncDocxUiBar();
@@ -755,6 +757,7 @@
     if (paperEditor && paperEditor.setBookmark) paperEditor.setBookmark(null);
     if (historyPanel) { historyPanel.close(); historyPanel.updateBadge(0); }
     if (formatChecker) formatChecker.close();
+    if (integrityPanel && integrityPanel.onDocumentChanged) integrityPanel.onDocumentChanged('');
     if (reviewQueue) reviewQueue.clear();
     if (outlineRail) {
       outlineRail.clear();
@@ -2239,8 +2242,12 @@
     }
   }
 
+  let specFormTableSizePt = null;
+
   function fillSpecForm(spec) {
     if (!spec) return;
+    const tsz = Number(spec.table_size_pt);
+    specFormTableSizePt = (Number.isFinite(tsz) && tsz >= 6 && tsz <= 36) ? tsz : null;
     setSelectVal('pBodyCn', spec.body_font_cn || 'SimSun');
     setSelectVal('pBodyEn', spec.body_font_en || 'Times New Roman');
     setSelectVal('pBodySz', spec.body_size_pt ?? 12);
@@ -2262,6 +2269,10 @@
   function readSpecForm() {
     const bodyEn = $('pBodyEn').value;
     const name = $('specName').value.trim() || `自定义格式_${new Date().toLocaleTimeString('zh-CN', { hour12: false }).replace(/:/g, '')}`;
+    const activePreset = getActivePreset();
+    const rawTableSz = specFormTableSizePt ?? (activePreset ? activePreset.table_size_pt : null);
+    const parsedTableSz = Number(rawTableSz);
+    const tableSizePt = (Number.isFinite(parsedTableSz) && parsedTableSz >= 6 && parsedTableSz <= 36) ? parsedTableSz : 10.5;
     return {
       name,
       description: $('specRawText').value.trim().slice(0, 80) || '自定义文字格式要求预设',
@@ -2280,7 +2291,7 @@
       h2: { font_cn: $('pH2Fn').value, font_en: bodyEn, size_pt: Number($('pH2Sz').value) || 14, bold: true, align: $('pH2Al').value, space_before_pt: 12, space_after_pt: 6 },
       h3: { font_cn: $('pH3Fn').value, font_en: bodyEn, size_pt: Number($('pH3Sz').value) || 12, bold: true, align: $('pH3Al').value, space_before_pt: 6, space_after_pt: 4 },
       three_line_table: $('pThreeLine').checked,
-      table_size_pt: 10.5,
+      table_size_pt: tableSizePt,
       page_number: $('pPageNum').checked,
       header_text: $('pHeader').value.trim(),
     };
@@ -2298,8 +2309,14 @@
   function openFormatModal() {
     closeAgentModelPopover(false);
     closeMoreMenu(false);
+    specFormTableSizePt = null;
     const cur = state.presets.find((p) => p.id === state.presetId);
-    if (cur && cur.kind === 'spec') fillSpecForm(cur);
+    if (cur && cur.kind === 'spec') {
+      fillSpecForm(cur);
+    } else if (cur) {
+      const tsz = Number(cur.table_size_pt);
+      if (Number.isFinite(tsz) && tsz >= 6 && tsz <= 36) specFormTableSizePt = tsz;
+    }
     $('parseNotes').classList.add('hidden');
     $('formatModal').classList.remove('hidden');
   }
@@ -2620,6 +2637,7 @@
         $('formatModal').classList.add('hidden');
         if (historyPanel) historyPanel.close();
         if (formatChecker) formatChecker.close();
+        if (integrityPanel && integrityPanel.close) integrityPanel.close();
         if (reviewQueue) reviewQueue.close();
         if (outlineRail) outlineRail.closeAll();
         closeMoreMenu(true);
@@ -2695,6 +2713,7 @@
         state.presets = res.presets;
         state.presetId = res.preset.id;
         renderPresetOptions();
+        if (paperEditor) paperEditor.applyPreset(getActivePreset());
         $('formatModal').classList.add('hidden');
         toast(`已保存格式预设「${res.preset.name}」`);
         if (state.filePath && state.mode === 'preview') renderPreview(false);
@@ -3414,16 +3433,22 @@
     });
   }
 
+  let dispatchModeMemory = 'main';
+
   function getDispatchMode() {
     try {
       const saved = localStorage.getItem('wp_dispatch_mode');
-      if (saved && ['main', 'new_conv', 'comment', 'copy'].includes(saved)) return saved;
+      if (saved && ['main', 'new_conv', 'comment', 'copy'].includes(saved)) {
+        dispatchModeMemory = saved;
+        return saved;
+      }
     } catch {}
-    return 'main';
+    return dispatchModeMemory;
   }
 
   function setDispatchMode(m) {
     const valid = ['main', 'new_conv', 'comment', 'copy'].includes(m) ? m : 'main';
+    dispatchModeMemory = valid;
     try { localStorage.setItem('wp_dispatch_mode', valid); } catch {}
   }
 
@@ -3960,6 +3985,14 @@
           if (historyPanel && historyPanel.isOpen && historyPanel.isOpen()) historyPanel.reload().catch(() => {});
         } catch {}
       });
+      es.addEventListener('integrity-event', (ev) => {
+        try {
+          const payload = JSON.parse(ev.data || '{}');
+          if (integrityPanel && typeof integrityPanel.handleSseEvent === 'function') {
+            integrityPanel.handleSseEvent(payload);
+          }
+        } catch {}
+      });
       es.addEventListener('docx-updated', (ev) => {
         try {
           const payload = JSON.parse(ev.data || '{}');
@@ -4246,8 +4279,15 @@
           scheduleAutoSave(1000);
           scheduleContextSync(450);
         },
-        onEditStateChange: () => {
+        onEditStateChange: (isEditing) => {
           scheduleContextSync(180);
+          if (integrityPanel) {
+            if (isEditing && typeof integrityPanel.syncEditingBlockHint === 'function') {
+              integrityPanel.syncEditingBlockHint($('paperSheet'));
+            } else if (!isEditing && typeof integrityPanel.applyPaperDecorations === 'function') {
+              integrityPanel.applyPaperDecorations($('paperSheet'));
+            }
+          }
         },
         onSaveRequest: () => saveFile().catch((e) => toast(e.message, true)),
         onSaveFigureTag: (payload) => saveFigureTagItem(payload),
@@ -4275,6 +4315,11 @@
         onCopyFormula: async (src) => {
           const ok = await copyTextSafe(src);
           toast(ok ? '已复制原公式源码，可直接粘贴到编辑区' : '复制失败', !ok);
+        },
+        onAfterRender: (sheetEl, blks) => {
+          if (integrityPanel && typeof integrityPanel.applyPaperDecorations === 'function') {
+            integrityPanel.applyPaperDecorations(sheetEl, blks);
+          }
         },
       });
     }
@@ -4309,6 +4354,41 @@
         onJumpTag: (tag) => {
           if (state.mode !== 'paper') setMode('paper');
           if (paperEditor && paperEditor.scrollToTag) paperEditor.scrollToTag(tag);
+        },
+        onJumpIntegrity: (entry) => {
+          if (!entry) return false;
+          const needSwitch = state.mode !== 'paper';
+          if (needSwitch) setMode('paper');
+          const doJump = () => {
+            if (!paperEditor) return;
+            if (entry.anchor && typeof paperEditor.scrollToAnchor === 'function' && paperEditor.scrollToAnchor(entry.anchor)) return;
+            if (Number.isInteger(entry.blockIdx) && entry.blockIdx >= 0 && typeof paperEditor.scrollToBlockIndex === 'function') {
+              paperEditor.scrollToBlockIndex(entry.blockIdx);
+            }
+          };
+          if (needSwitch && typeof requestAnimationFrame === 'function') requestAnimationFrame(doJump);
+          else doJump();
+          return true;
+        },
+        onDispatchIntegrity: (entry) => {
+          if (!entry || !integrityPanel) return;
+          const payload = entry.integrityPayload || {};
+          if (entry.kind === 'integrity_plag' && typeof integrityPanel.dispatchPlagFinding === 'function') {
+            integrityPanel.dispatchPlagFinding(payload.para || payload, payload.topHit || null);
+          } else if (entry.kind === 'integrity_aigc' && typeof integrityPanel.dispatchAigcFinding === 'function') {
+            integrityPanel.dispatchAigcFinding(payload.para || payload);
+          }
+        },
+        onVisibilityFilterChange: (f) => {
+          const sh = $('paperSheet');
+          if (!sh) return;
+          const on = Boolean(f && f.hasIntegrity);
+          sh.classList.toggle('pp-hide-plag', on && !f.plag);
+          sh.classList.toggle('pp-hide-aigc', on && !f.aigc);
+          sh.classList.toggle('pp-aigc-high-only', on && f.aigc && Boolean(f.highOnly));
+          if (integrityPanel && typeof integrityPanel.syncEditingBlockHint === 'function') {
+            integrityPanel.syncEditingBlockHint(sh);
+          }
         },
         onAccept: (p, overrideText) => acceptProposal(p, overrideText),
         onAcceptAll: () => acceptAllProposals(),
@@ -4450,6 +4530,53 @@
           }
           return openFile(p, Boolean(autoPrev), { restoreSavedScroll: true, skipUnboundConfirm: true });
         },
+      });
+    }
+    if (window.IntegrityPanel && typeof window.IntegrityPanel.create === 'function') {
+      integrityPanel = window.IntegrityPanel.create({
+        api,
+        mountHost: document.querySelector('.workspace') || document.body,
+        triggerBtn: $('btnIntegrity'),
+        getSheetEl: () => $('paperSheet'),
+        getFileContext: () => ({ filePath: state.filePath || '', docKind: state.docKind || 'md' }),
+        getBlocks: ({ flush = false } = {}) => {
+          if (flush) {
+            if (paperEditor && paperEditor.isEditing && paperEditor.isEditing()) {
+              paperEditor.commitActive(false);
+            }
+            if (state.mode === 'edit' && state.docKind !== 'docx' && paperEditor && state.filePath) {
+              paperEditor.syncFromSource(restoreEol($('mdEditor').value), { nextPath: state.filePath, preset: getActivePreset() });
+            }
+          }
+          return (paperEditor && typeof paperEditor.getBlocksSnapshot === 'function') ? paperEditor.getBlocksSnapshot() : [];
+        },
+        jumpToAnchor: (anchor, blockIdx) => {
+          const needSwitch = state.mode !== 'paper';
+          if (needSwitch) setMode('paper');
+          const resolvedIdx = Number.isInteger(blockIdx) ? blockIdx : (typeof anchor === 'number' && Number.isInteger(anchor) ? anchor : -1);
+          const resolvedAnchor = typeof anchor === 'string' ? anchor : '';
+          const doJump = () => {
+            if (!paperEditor) return;
+            if (resolvedAnchor && typeof paperEditor.scrollToAnchor === 'function' && paperEditor.scrollToAnchor(resolvedAnchor)) return;
+            if (resolvedIdx >= 0 && typeof paperEditor.scrollToBlockIndex === 'function') {
+              paperEditor.scrollToBlockIndex(resolvedIdx);
+            }
+          };
+          if (needSwitch && typeof requestAnimationFrame === 'function') requestAnimationFrame(doJump);
+          else doJump();
+        },
+        onDispatchRewrite: (prompt, meta = {}) => dispatchPromptToAgent(prompt, {
+          title: meta.title || 'PaperPane 降重/降AI修改',
+          selection: meta.selection || '',
+          mode: getDispatchMode(),
+        }),
+        onFindingsChange: (payload) => {
+          if (reviewQueue && typeof reviewQueue.setIntegrityFindings === 'function') {
+            reviewQueue.setIntegrityFindings(payload);
+          }
+        },
+        toast,
+        isCodexHost: () => Boolean(isCodexNativeRpc()),
       });
     }
     bindEvents();

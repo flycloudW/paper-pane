@@ -22,6 +22,7 @@ import {
   isAllowedHost, isAllowedOrigin, isLoopbackHostName,
   loadPreloadJs, readJson, sendJson, verifyToken,
 } from './lib/http-helpers.mjs';
+import { createIntegrityManager } from './lib/integrity-manager.mjs';
 import { assertNoUnsafePath, assertOutsideDataDir as assertOutsideDataDirBase, resolveRealWithParent } from './lib/path-guard.mjs';
 import {
   appendProposalFeedback, cleanupStaleTagsForDocument, cleanupSupersededTags,
@@ -213,6 +214,7 @@ export async function startServer(options = {}) {
     }
   }, 25000);
   keepalive.unref();
+  const integrityManager = createIntegrityManager({ bridge, dataDirReal, broadcast });
 
   function notifyRestarting(reason = 'hot-reload') {
     broadcast('server-restarting', { bootId, reason });
@@ -862,6 +864,33 @@ export async function startServer(options = {}) {
       const abs = assertUserDocPath(body.path);
       if (!isDocxPath(abs)) return sendJson(res, 400, { ok: false, error: '该接口仅用于 .docx 文档' });
       if (!existsSync(abs)) return sendJson(res, 404, { ok: false, error: `Word 文档不存在: ${abs}` });
+      let cleanRows;
+      if (body.rows !== undefined && body.rows !== null) {
+        if (!Array.isArray(body.rows) || body.rows.length === 0 || body.rows.length > 500) {
+          return sendJson(res, 400, { ok: false, error: 'rows 必须为 1~500 行的非空二维数组' });
+        }
+        cleanRows = [];
+        for (const r of body.rows) {
+          if (!Array.isArray(r) || r.length === 0 || r.length > 64) {
+            return sendJson(res, 400, { ok: false, error: 'rows 每行必须为 1~64 列的非空数组' });
+          }
+          const cleanRow = [];
+          for (const cell of r) {
+            if (cell === null || cell === undefined) {
+              cleanRow.push('');
+            } else if (typeof cell === 'string' || typeof cell === 'number' || typeof cell === 'boolean') {
+              const s = String(cell);
+              if (s.includes('\0') || s.length > 32768) {
+                return sendJson(res, 400, { ok: false, error: '表格单元格内容非法或超出长度上限' });
+              }
+              cleanRow.push(s);
+            } else {
+              return sendJson(res, 400, { ok: false, error: '表格单元格值必须为字符串或基本类型' });
+            }
+          }
+          cleanRows.push(cleanRow);
+        }
+      }
       let cleanExtraOmmls;
       if (body.extraOmmls !== undefined && body.extraOmmls !== null) {
         const isPlainObj = typeof body.extraOmmls === 'object'
@@ -969,7 +998,7 @@ export async function startServer(options = {}) {
           op: body.op || 'update',
           bodyIndex: body.bodyIndex,
           text: body.text,
-          rows: body.rows,
+          ...(cleanRows ? { rows: cleanRows } : {}),
           role: body.role || '',
           spec: preset || body.spec || null,
           enforceSpec: Boolean(body.enforceSpec),
@@ -1726,6 +1755,10 @@ export async function startServer(options = {}) {
       return sendJson(res, 200, { ok: true, settings });
     }
 
+    if (p.startsWith('/api/integrity/')) {
+      return await integrityManager.handleRoute(req, res, url, method);
+    }
+
     if (method === 'POST' && p === '/api/state') {
       const body = await readJson(req);
       if (!body || typeof body !== 'object' || Array.isArray(body)) {
@@ -1875,6 +1908,7 @@ export async function startServer(options = {}) {
   async function close({ forceAllConnections = false } = {}) {
     if (closed) return;
     closed = true;
+    integrityManager.shutdown();
     clearInterval(keepalive);
     if (assetWatcher) {
       clearInterval(assetWatcher);
@@ -1892,7 +1926,7 @@ export async function startServer(options = {}) {
 
   return {
     server, host: connectHost, listenHost: host, port: actualPort, url: baseUrl,
-    token: uiToken, bootId, mode, bridge, broadcast, notifyRestarting,
+    token: uiToken, bootId, mode, bridge, broadcast, notifyRestarting, integrityManager,
     getInFlightSaves: getTotalInFlight, close,
   };
 }

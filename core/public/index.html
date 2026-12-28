@@ -10,6 +10,7 @@
   <link rel="stylesheet" href="/styles.css" />
   <link rel="stylesheet" href="/onboarding.css" />
   <link rel="stylesheet" href="/outline-rail.css" />
+  <link rel="stylesheet" href="/integrity-panel.css" />
 </head>
 <body>
   <div class="app">
@@ -152,6 +153,10 @@
               </div>
             </div>
           </div>
+          <button id="btnIntegrity" class="topbar-ghost-btn ip-trigger-btn" type="button" aria-expanded="false" title="100% 本地离线查重与 AIGC 体检（不上传论文文本）">
+            <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M9 12l2 2 4-4"/></svg>
+            <span>体检</span>
+          </button>
           <button id="btnHistory" class="topbar-ghost-btn hist-trigger" type="button" title="版本历史与 AI 修改前自动备份（查看差异并一键回退）">
             <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><polyline points="3 3 3 8 8 8"/><polyline points="12 7 12 12 15 14"/></svg>
             <span>历史</span>
@@ -513,6 +518,7 @@
   <script src="/onboarding.js"></script>
   <script src="/outline-rail.js"></script>
   <script src="/format-checker.js"></script>
+  <script src="/integrity-panel.js"></script>
   <script src="/session-state.js"></script>
   <script src="/agent-models-ui.js"></script>
   <script src="/host-context.js"></script>

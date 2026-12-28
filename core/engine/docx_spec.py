@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """Word style metadata detection, spec extraction, and in-place layout/style application."""
 
+import math
 import os
 import re
 import sys
@@ -12,10 +13,12 @@ if _ENGINE_DIR not in sys.path:
     sys.path.insert(0, _ENGINE_DIR)
 
 from docx_xml import (
-    M, PPR_ORDER, RPR_ORDER, SECTPR_ORDER, TBLPR_ORDER, TCPR_ORDER, VALID_ALIGNS, W,
+    M, MC, PPR_ORDER, RPR_ORDER, SECTPR_ORDER, TBLPR_ORDER, TCPR_ORDER, VALID_ALIGNS, W,
     _ensure_first, _ensure_ordered, _local, _p_text, _parse_xml_safe,
     _read_zip_capped, _rewrite_docx_xml_atomic, _run_flags, _set_bdr, _sha1_bytes,
 )
+
+_MAX_STYLE_CHAIN_DEPTH = 16
 
 
 def _load_style_meta(zin: zipfile.ZipFile) -> dict:
@@ -31,8 +34,182 @@ def _load_style_meta(zin: zipfile.ZipFile) -> dict:
         name = name_el.get(f"{W}val", "") if name_el is not None else ""
         lvl_el = st.find(f"{W}pPr/{W}outlineLvl")
         olvl = int(lvl_el.get(f"{W}val")) if (lvl_el is not None and (lvl_el.get(f"{W}val") or "").isdigit()) else None
-        meta[sid] = {"id": sid, "name": name, "outlineLvl": olvl, "el": st}
+        based_el = st.find(f"{W}basedOn")
+        based_on = based_el.get(f"{W}val", "") if based_el is not None else ""
+        stype = st.get(f"{W}type", "")
+        meta[sid] = {
+            "id": sid,
+            "name": name,
+            "outlineLvl": olvl,
+            "basedOn": based_on,
+            "type": stype,
+            "el": st,
+        }
     return meta
+
+
+def _read_rpr_sz_pt(rpr):
+    if rpr is None:
+        return None
+    for tag in ("sz", "szCs"):
+        el = rpr.find(f"{W}{tag}")
+        if el is None:
+            continue
+        raw = (el.get(f"{W}val") or "").strip()
+        if not raw:
+            continue
+        try:
+            half_pts = float(raw)
+        except ValueError:
+            continue
+        if math.isfinite(half_pts) and half_pts > 0:
+            return half_pts / 2.0
+    return None
+
+
+def _load_doc_default_sz_pt(zin: zipfile.ZipFile):
+    if "word/styles.xml" not in zin.namelist():
+        return None
+    root = _parse_xml_safe(_read_zip_capped(zin, "word/styles.xml"))
+    return _read_rpr_sz_pt(root.find(f"{W}docDefaults/{W}rPrDefault/{W}rPr"))
+
+
+def _resolve_style_chain_sz_pt(
+    style_id: str,
+    style_meta: dict,
+    expected_type: str = "",
+    *,
+    is_first_row: bool = False,
+    use_first_row: bool = True,
+):
+    if not style_id or not style_meta:
+        return None
+    visited = set()
+    cur_id = style_id
+    for _ in range(_MAX_STYLE_CHAIN_DEPTH):
+        if not cur_id or cur_id in visited:
+            break
+        visited.add(cur_id)
+        info = style_meta.get(cur_id)
+        if not info:
+            break
+        st_el = info.get("el")
+        if st_el is None:
+            break
+        stype = info.get("type") or st_el.get(f"{W}type", "")
+        if expected_type and stype and stype != expected_type:
+            break
+        if expected_type == "table":
+            if is_first_row and use_first_row:
+                for tsp in st_el.findall(f"{W}tblStylePr"):
+                    if tsp.get(f"{W}type") == "firstRow":
+                        sz = _read_rpr_sz_pt(tsp.find(f"{W}rPr"))
+                        if sz is not None:
+                            return sz
+            for tsp in st_el.findall(f"{W}tblStylePr"):
+                if tsp.get(f"{W}type") == "wholeTable":
+                    sz = _read_rpr_sz_pt(tsp.find(f"{W}rPr"))
+                    if sz is not None:
+                        return sz
+        sz = _read_rpr_sz_pt(st_el.find(f"{W}rPr"))
+        if sz is not None:
+            return sz
+        next_id = info.get("basedOn")
+        if next_id is None:
+            based_el = st_el.find(f"{W}basedOn")
+            next_id = based_el.get(f"{W}val", "") if based_el is not None else ""
+        cur_id = next_id
+    return None
+
+
+def _iter_cell_text_runs(container, depth: int = 0):
+    if depth > 20:
+        return
+    for ch in container:
+        loc = _local(ch.tag)
+        if loc == "r":
+            yield ch
+        elif loc in ("hyperlink", "smartTag", "customXml", "ins", "sdt", "sdtContent"):
+            yield from _iter_cell_text_runs(ch, depth + 1)
+        elif ch.tag == f"{MC}AlternateContent":
+            choice = ch.find(f"{MC}Choice")
+            fallback = ch.find(f"{MC}Fallback")
+            picked = list(_iter_cell_text_runs(choice, depth + 1)) if choice is not None else []
+            if not any("".join(t.text for t in r.findall(f"{W}t") if t.text).strip() for r in picked):
+                picked = list(_iter_cell_text_runs(fallback, depth + 1)) if fallback is not None else []
+            for r in picked:
+                yield r
+
+
+def _resolve_table_font_size_pt(tbl_el, style_meta: dict, doc_default_sz_pt=None):
+    if tbl_el is None:
+        return None
+    style_meta = style_meta or {}
+    doc_def = None
+    if doc_default_sz_pt is not None and not isinstance(doc_default_sz_pt, bool):
+        try:
+            v = float(doc_default_sz_pt)
+            if math.isfinite(v) and v > 0:
+                doc_def = v
+        except (TypeError, ValueError):
+            doc_def = None
+
+    tbl_pr = tbl_el.find(f"{W}tblPr")
+    ts_el = tbl_pr.find(f"{W}tblStyle") if tbl_pr is not None else None
+    ts_id = ts_el.get(f"{W}val", "") if ts_el is not None else ""
+    tbl_look = tbl_pr.find(f"{W}tblLook") if tbl_pr is not None else None
+    use_first_row = True
+    if tbl_look is not None and (tbl_look.get(f"{W}firstRow") or "").lower() in ("0", "false"):
+        use_first_row = False
+    tbl_first_sz = _resolve_style_chain_sz_pt(
+        ts_id, style_meta, expected_type="table", is_first_row=True, use_first_row=use_first_row,
+    ) if ts_id else None
+    tbl_body_sz = _resolve_style_chain_sz_pt(
+        ts_id, style_meta, expected_type="table", is_first_row=False, use_first_row=False,
+    ) if ts_id else None
+
+    weights = {}
+    for r_idx, tr in enumerate(tbl_el.findall(f"{W}tr")):
+        tbl_sz = tbl_first_sz if r_idx == 0 else tbl_body_sz
+        for tc in tr.findall(f"{W}tc"):
+            for p in tc.findall(f"{W}p"):
+                ppr = p.find(f"{W}pPr")
+                ps_el = ppr.find(f"{W}pStyle") if ppr is not None else None
+                ps_id = ps_el.get(f"{W}val", "") if ps_el is not None else ""
+                p_style_sz = _resolve_style_chain_sz_pt(ps_id, style_meta, expected_type="paragraph") if ps_id else None
+                ppr_rpr_sz = _read_rpr_sz_pt(ppr.find(f"{W}rPr")) if ppr is not None else None
+                for r in _iter_cell_text_runs(p):
+                    rpr = r.find(f"{W}rPr")
+                    if rpr is not None:
+                        vanish = rpr.find(f"{W}vanish")
+                        if vanish is not None and (vanish.get(f"{W}val", "1") not in ("0", "false")):
+                            continue
+                    vis_txt = "".join(t.text for t in r.findall(f"{W}t") if t.text)
+                    char_w = len("".join(vis_txt.split()))
+                    if char_w <= 0:
+                        continue
+                    sz_pt = _read_rpr_sz_pt(rpr)
+                    if sz_pt is None and rpr is not None:
+                        rs_el = rpr.find(f"{W}rStyle")
+                        rs_id = rs_el.get(f"{W}val", "") if rs_el is not None else ""
+                        if rs_id:
+                            sz_pt = _resolve_style_chain_sz_pt(rs_id, style_meta, expected_type="character")
+                    if sz_pt is None:
+                        sz_pt = p_style_sz
+                    if sz_pt is None:
+                        sz_pt = tbl_sz
+                    if sz_pt is None:
+                        sz_pt = doc_def
+                    if sz_pt is None:
+                        sz_pt = ppr_rpr_sz
+                    if sz_pt is not None and math.isfinite(sz_pt) and sz_pt > 0:
+                        bucket = max(6.0, min(36.0, round(sz_pt * 2.0) / 2.0))
+                        weights[bucket] = weights.get(bucket, 0) + char_w
+
+    if not weights:
+        return None
+    best_sz = max(weights.items(), key=lambda kv: (kv[1], -abs(kv[0] - 10.5), kv[0]))[0]
+    return float(best_sz)
 
 
 def _detect_heading_level(p, style_meta: dict) -> int:
@@ -248,6 +425,23 @@ def extract_spec_from_docx(docx_path: str) -> dict:
                             if k in rp: spec[hk][k] = rp[k]
                         for k in ("align", "space_before_pt", "space_after_pt"):
                             if k in pp: spec[hk][k] = pp[k]
+        style_meta = _load_style_meta(zin)
+        doc_default_sz_pt = _load_doc_default_sz_pt(zin)
+        body_el = doc_root.find(f"{W}body")
+        if body_el is not None:
+            tbl_size_counts = {}
+            for child in body_el:
+                if _local(child.tag) != "tbl":
+                    continue
+                trs = child.findall(f"{W}tr")
+                if len(trs) == 1 and (child.find(f".//{M}oMathPara") is not None or child.find(f".//{M}oMath") is not None):
+                    continue
+                t_sz = _resolve_table_font_size_pt(child, style_meta, doc_default_sz_pt)
+                if t_sz is not None:
+                    tbl_size_counts[t_sz] = tbl_size_counts.get(t_sz, 0) + 1
+            if tbl_size_counts:
+                spec["table_size_pt"] = max(tbl_size_counts.items(), key=lambda kv: (kv[1], -abs(kv[0] - 10.5), kv[0]))[0]
+                notes.append(f"表格 {spec['table_size_pt']}pt")
         notes.append(f"正文 {spec['body_font_cn']}/{spec['body_font_en']} {spec['body_size_pt']}pt")
         notes.append(f"行距 {spec['line_spacing_type']}={spec['line_spacing_val']} · 缩进 {spec['first_line_indent_chars']}字符")
         if spec["header_text"]:

@@ -130,45 +130,54 @@
       badge: '第 1 步 · 打开与导入',
       title: '打开论文与导入格式',
       bullets: [
-        ['支持原生 ', { c: '.md' }, ' / ', { c: '.tex' }, ' / ', { c: '.docx' }, ' 文档，原位读取并直接保存回原文件。'],
-        ['可直接从', { b: '系统文件夹拖入' }, '（上半区编辑，下半区导入格式模板），或在文件弹窗点「', { b: '浏览电脑…' }, '」/ 快捷目录芯片。'],
-        ['在空白处或路径框按 ', { k: 'Ctrl+V' }, ' 粘贴本地路径即秒开，无需再按回车。'],
+        ['支持原生 ', { c: '.md' }, ' / ', { c: '.tex' }, ' / ', { c: '.docx' }, ' 文档原位编辑，保存直接写回原文件。'],
+        ['可从', { b: '系统文件夹直接拖入' }, '（上半区打开编辑，下半区导入格式模板），或点「', { b: '选择文件 / 粘贴路径打开' }, '」。'],
+        ['在空白处按 ', { k: 'Ctrl+V' }, ' 粘贴已复制的本地路径即秒开，无需再按回车。'],
       ],
     },
     {
-      badge: '第 2 步 · 纸面编辑与公式',
-      title: '双击直改正文、表格与 Word 式公式框',
+      badge: '第 2 步 · 纸面编辑、三线表与公式',
+      title: '双击直改正文、含公式三线表与公式框',
       bullets: [
-        ['单击自由划词复制，双击进入', { b: '所见即所得正文 / 标题 / 三线表直改' }, '，随时可切「', { c: '源码' }, '」兜底；点「', { b: '锁定规范' }, '」自动套模板。'],
-        ['点击行内公式芯片或 ', { c: '∑' }, ' 弹出 ', { b: 'Word 式交互公式框' }, '（含符号快捷栏与 Cambria Math 实时预览，双击独立公式自动保留右对齐编号）。'],
-        ['默认呈', { b: '多页 A4 视觉分页' }, '（右下角切换连续纸面），切视图、保存与热更新均稳锁当前阅读位置。'],
+        ['单击自由划词复制；', { b: '双击正文、标题或 .docx 三线表单元格' }, '原位直改（未改单元格、边框与 ', { c: '⟦公式k⟧' }, ' 逐字节无损；点 ', { c: '✎' }, ' 展开 LaTeX，输入 ', { c: '$...$' }, ' 自动编译为原生 ', { c: '<m:oMath>' }, '）。'],
+        ['单击行内公式芯片或 ', { c: '∑' }, ' 唤出 ', { b: 'Word 式公式框' }, '（自动保留独立公式右对齐编号），编辑态字号字体与纸面排版一致。'],
+        ['窄侧栏采用 ', { b: 'A4 等比缩放' }, '（绝不挤窄单行字数）；悬停', { b: '右侧留白' }, '浮出 ', { c: '标记待改' }, ' / ', { c: '改到这里' }, '，不遮挡正文划词。'],
       ],
     },
     {
-      badge: '第 3 步 · 拖拽与看图',
-      title: '三区拖拽排序 / 合并 + 学术插图放大',
+      badge: '第 3 步 · 拖拽、交叉引用与看图',
+      title: '三区拖拽排序/合并 · 交叉引用跳转 · 放大看图',
       bullets: [
-        ['悬停段落左侧拖动 ', { c: '⋮⋮' }, ' 把手：拖到目标块', { b: '上/下边缘（蓝紫横线）' }, '纯调顺序，无损保留 ', { c: '.docx' }, ' 公式、加粗、书签与表格。'],
-        ['拖到目标段', { b: '中间区域（翠绿虚线框）' }, '自动双向合并：', { b: '向上拖并入末尾，向下拖并入开头' }, '（无需冗余按钮，', { c: '.md' }, '/', { c: '.tex' }, ' 支持 ', { k: 'Ctrl+Z' }, ' 撤销）。'],
-        ['单击正文插图或审批对比图可打开', { b: '纯白底看图弹窗' }, '：支持滚轮缩放（25%–600%）、拖拽平移、', { c: '1:1 原图' }, '、旋转 90° 与 ', { k: '←/→' }, ' 翻图。'],
+        ['拖动左侧 ', { c: '⋮⋮' }, ' 把手：上/下边缘（', { b: '蓝紫线' }, '）无损调序；中间区域（', { b: '翠绿框' }, '）双向合并（上并末尾 / 下并开头，完整保留 ', { c: '.docx' }, ' 公式、加粗与书签）。'],
+        ['按住 ', { k: 'Ctrl+左键' }, ' 点击正文引用（', { c: '图 2-1' }, ' / ', { c: '表 2-1' }, ' / ', { c: '式(2-13)' }, ' / ', { c: '[4, 5]' }, '），直跳对应图表、公式或参考文献条目。'],
+        ['单击正文插图或对比图打开', { b: '纯白底灯箱' }, '：支持 ', { c: '25%–600%' }, ' 缩放、拖拽平移、', { c: '1:1' }, '、旋转 90° 与 ', { k: '←/→' }, ' 翻图。'],
       ],
     },
     {
-      badge: '第 4 步 · 划选直连与审阅',
-      title: '划选直连主对话 + 1-to-1 原地审阅',
+      badge: '第 4 步 · 划选直连与原地微调审阅',
+      title: '划选直连主对话 + 双击原地微调审阅卡',
       bullets: [
-        [{ b: '零按钮划选直连 AI' }, '：在侧栏划选任意段落后直接回主对话说“改一下我选的这段”，AI 自动读取原文与公式定位并在原地出审阅卡。'],
-        ['也可给多处段落或插图打标注，点击 ', { c: '⚡ 派子代理改' }, ' 并发修改；提案原地浮出', { b: '渲染态红绿 Diff' }, '，支持 ', { k: 'Alt+J/K' }, ' 与右侧刻度条巡检。'],
-        ['每条提案可直接 ', { c: '✓ 采纳修改' }, '、点 ', { c: '微调' }, ' 改两字再采纳，或选择 ', { c: '不修改' }, ' / ', { c: '打回重改' }, '。'],
+        [{ b: '零按钮划选直连 AI' }, '：划选正文后回主对话说“改一下这段”，AI 自动读取上下文与 ', { c: '.docx' }, ' 公式并出审阅卡（或批量打标点 ', { c: '⚡ 派子代理改' }, '）。'],
+        [{ b: '双击 Diff 卡片直接原地微调' }, '，支持逐处改动保留/撤销及 ', { c: '.docx' }, ' 可视化公式 Diff（', { c: '⟦公式k⟧' }, ' / ', { c: '$...$' }, ' 采纳即编译为原生 ', { c: '<m:oMath>' }, '）。'],
+        ['右侧', { b: '四色导航轨' }, '（紫提案 / 红标注 / 橙查重 / 青 AI）支持', { b: '多选显示开关' }, '（', { c: '✓ 审阅' }, ' / ', { c: '✓ 查重' }, ' / ', { c: '✓ AI率' }, ' / ', { c: '仅高危' }, ' / ', { c: '全显' }, '）与 ', { k: 'Alt+J/K' }, ' 巡检。'],
       ],
     },
     {
-      badge: '第 5 步 · 体检、书签与时光机',
+      badge: '第 5 步 · 离线查重与双语 AIGC 体检',
+      title: '100% 本地离线查重与双语 AIGC 体检',
+      bullets: [
+        ['点击顶栏「', { b: '体检' }, '」：', { b: '100% 本地离线推理' }, '（论文绝不出本机）；按需选三档（零下载极速 / 轻快双语 / 高精学术），或本地导入知网 / 维普 / PaperPass 报告。'],
+        ['悬停/点击高亮弹出单行动作条：', { c: '忽略本处' }, '（仅此句）/ ', { c: '全篇忽略术语' }, '（可改词）/ ', { c: '✓ 已挂引用' }, ' / ', { c: '⚡ 降重' }, '；右侧筛选开关 ', { b: '0 ms' }, ' 同步纸面高亮。'],
+        [{ b: '双击改写时原句常驻编辑框下方' }, '：命中片段与文献原句实时对照；改完保存后，已消除的橙色/青色风险卡自动消失。'],
+      ],
+    },
+    {
+      badge: '第 6 步 · 格式体检、书签与时光机',
       title: '格式体检 · 进度书签 · 按块回退时光机',
       bullets: [
-        ['顶栏 ', { c: '···' }, ' 内置「', { b: '论文格式体检' }, '」秒查跳号/孤立图表/标点；任意段可标 ', { c: '📍 改到这里' }, '，下次打开在底栏一键跳回。'],
-        ['每次 AI 修改、拖拽调整或「', { b: '全篇排版' }, '」前自动拍快照（', { c: '.docx' }, ' 逐字节留档），支持在「历史」中', { b: '按块局部还原' }, '。'],
-        ['插件更新支持', { b: '编辑防打断无感热更新' }, '；随时点击顶栏右上角 ', { c: '?' }, ' 按钮可重看本教程。'],
+        ['顶栏 ', { c: '···' }, ' →「', { b: '论文格式体检' }, '」秒查跳号、孤立图表与中英文混用标点；悬停右侧留白标 ', { c: '改到这里' }, '，底栏点 ', { c: '上次改到' }, ' 一键跳回。'],
+        ['每次 AI 修改、拖拽调序或「', { b: '全篇排版' }, '」前自动拍快照（', { c: '.docx' }, ' 逐字节备份），打开「', { b: '历史' }, '」即可按块局部回退。'],
+        ['支持', { b: '编辑防打断零重启热更新' }, '；随时点击顶栏右上角 ', { c: '?' }, ' 按钮可重看本教程。'],
       ],
     },
   ];
@@ -187,12 +196,12 @@
     ],
   };
 
-  var CODEX_STEP5 = {
-    badge: STEPS[4].badge,
-    title: STEPS[4].title,
+  var CODEX_STEP6 = {
+    badge: STEPS[5].badge,
+    title: STEPS[5].title,
     bullets: [
-      STEPS[4].bullets[0],
-      STEPS[4].bullets[1],
+      STEPS[5].bullets[0],
+      STEPS[5].bullets[1],
       [
         { b: '后端与 MCP 支持无感热重载' },
         '，更新插件后重开侧栏即可加载最新界面；随时点击顶栏右上角 ', { c: '?' }, ' 按钮可重看本教程。',
@@ -212,7 +221,7 @@
   function getStep(index) {
     if (isCodexMode()) {
       if (index === 0) return CODEX_STEP1;
-      if (index === 4) return CODEX_STEP5;
+      if (index === 5) return CODEX_STEP6;
     }
     return STEPS[index];
   }
@@ -309,7 +318,7 @@
     ]);
     var pasteBar = el('div', { className: 'onb-paste-bar' }, [
       el('span', null, ['空白处按 ', el('kbd', { className: 'onb-kbd', text: 'Ctrl+V' }), ' 粘贴路径即开']),
-      el('span', { className: 'onb-chip', text: '选择文件浏览' }),
+      el('span', { className: 'onb-chip', text: '选择文件 / 粘贴路径打开' }),
     ]);
     return el('div', { className: 'onb-stage' }, [
       el('div', { className: 'onb-drop-pair' }, [topZone, bottomZone]),
@@ -318,64 +327,98 @@
   }
 
   function buildStageStep2() {
+    var tbl = el('table', { className: 'onb-mini-tbl', 'aria-label': '含公式三线表示例' }, [
+      el('thead', null, [
+        el('tr', null, [
+          el('th', { text: '方法' }),
+          el('th', { text: '核心参数' }),
+          el('th', { text: '误差' }),
+        ]),
+      ]),
+      el('tbody', null, [
+        el('tr', null, [
+          el('td', { text: '基准方案' }),
+          el('td', { text: '固定步长' }),
+          el('td', { text: '2.14%' }),
+        ]),
+        el('tr', null, [
+          el('td', { text: '改进算法' }),
+          el('td', { className: 'is-editing-cell' }, [
+            el('span', { className: 'onb-formula-tok', text: '⟦公式1⟧ ✎' }),
+          ]),
+          el('td', { text: '0.82%' }),
+        ]),
+      ]),
+    ]);
     var paper = el('div', { className: 'onb-paper-mini' }, [
-      el('div', { className: 'onb-spec-bar', text: '☑ 📐 锁定规范 · 多页 A4 视觉分页' }),
-      el('div', { className: 'onb-paper-line' }, [
-        el('span', { className: 'onb-sel-mark', text: '单击自由划词' }),
-        ' · ',
-        el('span', { className: 'onb-chip onb-chip-accent', text: '双击正文 / 三线表直改' }),
+      el('div', { className: 'onb-paper-top' }, [
+        el('div', { className: 'onb-spec-bar', text: '📐 A4 等比缩放 · 编辑态字号一致' }),
+        el('div', { className: 'onb-margin-pills' }, [
+          el('span', { className: 'onb-margin-pill', text: '标记待改' }),
+          el('span', { className: 'onb-margin-pill', text: '改到这里' }),
+        ]),
       ]),
-      el('div', { className: 'onb-paper-line' }, [
-        '点公式芯片 ',
-        el('span', { className: 'onb-formula-tok', text: '∑ α/β + x²' }),
-        ' 弹出 Word 式公式框，自动保留 (2-1) 编号',
-      ]),
+      tbl,
       el('div', { className: 'onb-protect-row' }, [
-        el('span', { className: 'onb-chip', text: '🔒 目录 / 域代码受保护' }),
-        el('span', { className: 'onb-chip onb-chip-warn', text: '🔓 超链接段可双击解锁' }),
+        el('span', { className: 'onb-chip onb-chip-accent', text: '∑ Word 式公式框' }),
+        el('span', { className: 'onb-chip', text: '$...$ → <m:oMath>' }),
+        el('span', { className: 'onb-chip onb-chip-ok', text: '未改单元格零损' }),
       ]),
     ]);
     return el('div', { className: 'onb-stage' }, [paper]);
   }
 
-  function buildStageStep3DragAndZoom() {
+  function buildStageStep3() {
     var demo = el('div', { className: 'onb-drag-demo' }, [
       el('div', { className: 'onb-drop-line', 'aria-hidden': 'true' }),
       el('div', { className: 'onb-drag-row' }, [
         el('span', { className: 'onb-drag-handle' }, [
           el('span', { className: 'onb-drag-dots', text: '⋮⋮' }),
-          '拖到上/下边缘（蓝紫线）',
+          '拖至上/下边缘（蓝紫线）',
         ]),
         el('span', { className: 'onb-chip onb-chip-accent', text: '无损调整顺序' }),
       ]),
       el('div', { className: 'onb-drag-row is-merge' }, [
         el('span', { className: 'onb-drag-handle' }, [
           el('span', { className: 'onb-drag-dots', text: '⋮⋮' }),
-          '拖到段中（翠绿框）',
+          '拖至段中（翠绿框）',
         ]),
         el('span', { className: 'onb-chip onb-chip-ok', text: '⊕ 上并末尾 / 下并开头' }),
       ]),
     ]);
-    var lbBar = el('div', { className: 'onb-lb-bar' }, [
-      el('span', null, ['🔍 单击正文插图 / 审批对比图 → ', el('strong', { text: '纯白底放大看图' })]),
-      el('span', { className: 'onb-chip', text: '25%–600% · 旋转 90°' }),
+    var xrefBar = el('div', { className: 'onb-xref-bar' }, [
+      el('span', { className: 'onb-xref-links' }, [
+        el('kbd', { className: 'onb-kbd', text: 'Ctrl+左键' }),
+        el('span', { className: 'onb-xref-chip', text: '图 2-1' }),
+        el('span', { className: 'onb-xref-chip', text: '表 2-1' }),
+        el('span', { className: 'onb-xref-chip', text: '式(2-13)' }),
+        el('span', { className: 'onb-xref-chip', text: '[4, 5]' }),
+      ]),
+      el('span', { className: 'onb-chip onb-chip-accent', text: '秒跳定位' }),
     ]);
-    return el('div', { className: 'onb-stage' }, [demo, lbBar]);
+    var lbBar = el('div', { className: 'onb-lb-bar' }, [
+      el('span', { className: 'onb-xref-links' }, [
+        el('span', { className: 'onb-lb-swatch', text: '图' }),
+        el('strong', { text: '纯白底看图灯箱' }),
+      ]),
+      el('span', { className: 'onb-chip', text: '25%–600% · 1:1 · 旋转 90° · ←/→' }),
+    ]);
+    return el('div', { className: 'onb-stage' }, [demo, xrefBar, lbBar]);
   }
 
-  function buildStageStep3() {
+  function buildStageStep4() {
     var diffCard = el('div', { className: 'onb-diff-card' }, [
       el('div', { className: 'onb-diff-head' }, [
-        el('span', { className: 'onb-chip onb-chip-accent', text: '划选段落 → 主对话直读' }),
+        el('span', { className: 'onb-chip onb-chip-accent', text: '双击对比区原地微调' }),
         el('span', { className: 'onb-dispatch-pill', text: '⚡ 派子代理改' }),
       ]),
       el('div', { className: 'onb-diff-box' }, [
         el('span', { className: 'onb-del', text: '原表述略显冗长' }),
-        el('span', { className: 'onb-add', text: '精炼为学术规范表达' }),
+        el('span', { className: 'onb-add', text: '精炼为学术表述' }),
+        el('span', { className: 'onb-formula-tok', text: '⟦公式1⟧' }),
       ]),
       el('div', { className: 'onb-diff-acts' }, [
         el('span', { className: 'onb-mini-act is-ok', text: '✓ 采纳修改' }),
-        el('span', { className: 'onb-mini-act', text: '微调' }),
         el('span', { className: 'onb-mini-act is-no', text: '不修改' }),
         el('span', { className: 'onb-mini-act is-redo', text: '打回重改' }),
       ]),
@@ -383,42 +426,74 @@
     var rail = el('div', { className: 'onb-rail', 'aria-hidden': 'true' }, [
       el('span', { className: 'onb-rail-nav', text: '↑' }),
       el('div', { className: 'onb-rail-ticks' }, [
-        el('span', { className: 'onb-tick' }),
-        el('span', { className: 'onb-tick active' }),
-        el('span', { className: 'onb-tick mid' }),
-        el('span', { className: 'onb-tick' }),
+        el('span', { className: 'onb-tick is-prop' }),
+        el('span', { className: 'onb-tick is-tag' }),
+        el('span', { className: 'onb-tick is-plag' }),
+        el('span', { className: 'onb-tick is-aigc' }),
       ]),
       el('span', { className: 'onb-rail-nav', text: '↓' }),
     ]);
+    var filterBar = el('div', { className: 'onb-filter-bar' }, [
+      el('span', { className: 'onb-filter-pill is-rev', text: '✓ 审阅' }),
+      el('span', { className: 'onb-filter-pill is-plag', text: '✓ 查重' }),
+      el('span', { className: 'onb-filter-pill is-aigc', text: '✓ AI率' }),
+      el('span', { className: 'onb-filter-pill is-off', text: '仅高危' }),
+      el('span', { className: 'onb-filter-all', text: '全显' }),
+    ]);
     return el('div', { className: 'onb-stage' }, [
       el('div', { className: 'onb-review-wrap' }, [diffCard, rail]),
+      filterBar,
     ]);
   }
 
-  function buildStageStep4() {
+  function buildStageStep5() {
+    var card = el('div', { className: 'onb-integrity-card' }, [
+      el('div', { className: 'onb-int-head' }, [
+        el('span', { className: 'onb-chip onb-chip-ok', text: '🔒 推理 100% 离线' }),
+        el('span', { className: 'onb-int-tiers', text: '零下载极速 · 轻快双语 · 高精学术' }),
+      ]),
+      el('div', { className: 'onb-int-lines' }, [
+        el('span', { className: 'onb-plag-wavy', text: '采用多尺度特征融合策略提升精度' }),
+        el('span', { className: 'onb-aigc-pill', text: 'AI 中危' }),
+      ]),
+      el('div', { className: 'onb-pop-acts' }, [
+        el('span', { className: 'onb-pop-pill', text: '忽略本处' }),
+        el('span', { className: 'onb-pop-pill', text: '全篇忽略术语' }),
+        el('span', { className: 'onb-pop-pill is-cite', text: '✓ 已挂引用' }),
+        el('span', { className: 'onb-pop-pill is-rewrite', text: '⚡ 降重' }),
+      ]),
+    ]);
+    var refStrip = el('div', { className: 'onb-ref-strip' }, [
+      el('span', { className: 'onb-ref-label', text: '来源原句参考条' }),
+      el('span', { className: 'onb-ref-quote', text: '对照文献原句改写，保存后风险卡自动消失' }),
+    ]);
+    return el('div', { className: 'onb-stage' }, [card, refStrip]);
+  }
+
+  function buildStageStep6() {
     var snap1 = el('div', { className: 'onb-snap-item is-featured' }, [
       el('div', { className: 'onb-snap-left' }, [
         el('span', { className: 'onb-snap-dot is-warn' }),
         el('div', null, [
-          el('div', { className: 'onb-snap-title', text: 'AI 修改前自动快照' }),
-          el('div', { className: 'onb-snap-meta', text: '含完整原文与逐行差异对比' }),
+          el('div', { className: 'onb-snap-title', text: 'AI 修改 / 拖拽前自动快照' }),
+          el('div', { className: 'onb-snap-meta', text: '打开「历史」支持按块对比与局部回退' }),
         ]),
       ]),
-      el('span', { className: 'onb-chip onb-chip-accent', text: '一键无损回退' }),
+      el('span', { className: 'onb-chip onb-chip-accent', text: '按块回退' }),
     ]);
     var snap2 = el('div', { className: 'onb-snap-item' }, [
       el('div', { className: 'onb-snap-left' }, [
         el('span', { className: 'onb-snap-dot is-ok' }),
         el('div', null, [
-          el('div', { className: 'onb-snap-title', text: '全篇排版前二进制备份' }),
-          el('div', { className: 'onb-snap-meta', text: '.docx 文档逐字节留档防样式丢失' }),
+          el('div', { className: 'onb-snap-title', text: '全篇排版前 .docx 逐字节备份' }),
+          el('div', { className: 'onb-snap-meta', text: '原样留档，防止公式、编号与模板样式丢失' }),
         ]),
       ]),
       el('span', { className: 'onb-chip onb-chip-ok', text: '.docx 原样' }),
     ]);
     var tipBar = el('div', { className: 'onb-paste-bar' }, [
-      el('span', null, ['底栏 ', el('code', { className: 'onb-code', text: '📍 上次改到' }), ' 一键跳回 · ', el('code', { className: 'onb-code', text: '历史' }), ' 按块回退']),
-      el('span', { className: 'onb-chip', text: '? 教程 随时重看' }),
+      el('span', null, [el('code', { className: 'onb-code', text: '···' }), ' 论文格式体检 · 底栏 ', el('code', { className: 'onb-code', text: '上次改到' }), ' 一键跳回']),
+      el('span', { className: 'onb-chip', text: '? 随时重看教程' }),
     ]);
     return el('div', { className: 'onb-stage' }, [
       el('div', { className: 'onb-timeline' }, [snap1, snap2]),
@@ -426,7 +501,14 @@
     ]);
   }
 
-  var STAGE_BUILDERS = [buildStageStep1, buildStageStep2, buildStageStep3DragAndZoom, buildStageStep3, buildStageStep4];
+  var STAGE_BUILDERS = [
+    buildStageStep1,
+    buildStageStep2,
+    buildStageStep3,
+    buildStageStep4,
+    buildStageStep5,
+    buildStageStep6,
+  ];
 
   function clearChildren(node) {
     while (node.firstChild) {
