@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { spawnSync } from 'node:child_process';
-import { accessSync, constants as fsConstants, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { accessSync, constants as fsConstants, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -16,8 +16,10 @@ const CODEX_HOME = process.env.CODEX_HOME ? resolve(process.env.CODEX_HOME) : jo
 const MARKETPLACE_NAME = 'paper-pane-local';
 const PLUGIN_NAME = 'paper-pane';
 const SKIP = new Set([
-  '__pycache__', 'cache', 'history', 'staged_assets', 'node_modules', '.git',
+  '__pycache__', 'cache', 'history', 'staged_assets', 'backups', 'node_modules', '.git',
+  'integrity-reports', 'para_cache',
   'state.json', 'figure-tags.json', 'block-tags.json', 'bookmarks.json', 'proposals.json', 'runtime.json',
+  'integrity-config.json', 'cache.sqlite', 'corpus_manifest.json', '.paperpane-integrity-model.json',
 ]);
 
 function parseArgs(argv = process.argv.slice(2)) {
@@ -51,10 +53,19 @@ function defaultMarketplaceDir() {
   return join(DATA_DIR, 'codex-marketplace');
 }
 
-function detectPythonPath(explicitPath, marketplaceDir = '') {
-  if (explicitPath && existsSync(explicitPath)) return resolve(explicitPath);
-  if (process.env.MD_WORD_PREVIEW_PYTHON && existsSync(process.env.MD_WORD_PREVIEW_PYTHON)) {
-    return resolve(process.env.MD_WORD_PREVIEW_PYTHON);
+function isExistingFile(p) {
+  if (!p) return false;
+  try {
+    return statSync(p).isFile();
+  } catch {
+    return false;
+  }
+}
+
+function detectPythonEnvVar(envName, explicitPath = '', marketplaceDir = '') {
+  if (explicitPath && isExistingFile(explicitPath)) return resolve(explicitPath);
+  if (process.env[envName] && isExistingFile(process.env[envName])) {
+    return resolve(process.env[envName]);
   }
   const stagedMcp = marketplaceDir ? join(marketplaceDir, 'plugins', PLUGIN_NAME, '.mcp.json') : '';
   const agyMcp = join(homedir(), '.gemini', 'config', 'plugins', 'md-word-preview', 'mcp_config.json');
@@ -63,24 +74,29 @@ function detectPythonPath(explicitPath, marketplaceDir = '') {
     try {
       const parsed = JSON.parse(readFileSync(jsonPath, 'utf8'));
       const srv = parsed && parsed.mcpServers && (parsed.mcpServers['paper-pane'] || parsed.mcpServers['md-word-preview']);
-      const py = srv && srv.env && srv.env.MD_WORD_PREVIEW_PYTHON;
-      if (py && existsSync(py)) return resolve(py);
+      const py = srv && srv.env && srv.env[envName];
+      if (py && isExistingFile(py)) return resolve(py);
     } catch {}
   }
   const cfgPath = join(CODEX_HOME, 'config.toml');
   if (existsSync(cfgPath)) {
     try {
       const txt = readFileSync(cfgPath, 'utf8');
+      const re = new RegExp(`^\\s*${envName}\\s*=\\s*(?:'([^']+)'|"([^"]+)")`);
       for (const line of txt.split(/\r?\n/)) {
         if (/^\s*#/.test(line)) continue;
-        const m = line.match(/^\s*MD_WORD_PREVIEW_PYTHON\s*=\s*(?:'([^']+)'|"([^"]+)")/);
+        const m = line.match(re);
         if (!m) continue;
         const raw = m[1] !== undefined ? m[1] : m[2].replace(/\\\\/g, '\\');
-        if (raw && existsSync(raw)) return resolve(raw);
+        if (raw && isExistingFile(raw)) return resolve(raw);
       }
     } catch {}
   }
   return '';
+}
+
+function detectPythonPath(explicitPath, marketplaceDir = '') {
+  return detectPythonEnvVar('MD_WORD_PREVIEW_PYTHON', explicitPath, marketplaceDir);
 }
 
 function makeFilter(baseDir) {
@@ -88,7 +104,13 @@ function makeFilter(baseDir) {
     const rel = relative(baseDir, src);
     if (!rel) return true;
     const parts = rel.split(/[\\/]/);
-    return !parts.some((p) => SKIP.has(p)) && !src.endsWith('.pyc') && !src.endsWith('.lock') && !src.endsWith('.tmp');
+    return !parts.some((p) => SKIP.has(p))
+      && !src.endsWith('.pyc')
+      && !src.endsWith('.lock')
+      && !src.endsWith('.tmp')
+      && !src.endsWith('.sqlite')
+      && !src.endsWith('.sqlite-wal')
+      && !src.endsWith('.sqlite-shm');
   };
 }
 
@@ -246,7 +268,7 @@ function runCodexCli(args) {
   };
 }
 
-function stageLocalMarketplace(marketplaceDir, pythonPath) {
+function stageLocalMarketplace(marketplaceDir, pythonPath, integrityPythonPath = '') {
   const agentsDir = join(marketplaceDir, '.agents', 'plugins');
   const pluginDir = join(marketplaceDir, 'plugins', PLUGIN_NAME);
   const agentsLst = lstatSafe(agentsDir);
@@ -317,6 +339,7 @@ function stageLocalMarketplace(marketplaceDir, pythonPath) {
           MD_WORD_PREVIEW_NO_EXTERNAL_WINDOW: '1',
           NODE_USE_ENV_PROXY: '0',
           ...(pythonPath ? { MD_WORD_PREVIEW_PYTHON: pythonPath } : {}),
+          ...(integrityPythonPath ? { MD_WORD_PREVIEW_INTEGRITY_PYTHON: integrityPythonPath } : {}),
         },
       },
     },
@@ -416,16 +439,18 @@ function main() {
   const opts = parseArgs();
   const marketplaceDir = resolve(opts.marketplaceDir || defaultMarketplaceDir());
   const pythonPath = detectPythonPath(opts.pythonPath, marketplaceDir);
+  const integrityPythonPath = detectPythonEnvVar('MD_WORD_PREVIEW_INTEGRITY_PYTHON', '', marketplaceDir);
   if (!opts.apply) {
     console.log('[sync-to-codex] DRY RUN (pass --apply to stage & install into Codex Desktop):');
     console.log(`  source adapter   : ${__dirname}`);
     console.log(`  staged market    : ${marketplaceDir}`);
     console.log(`  codex home       : ${CODEX_HOME}`);
     console.log(`  detected python  : ${pythonPath || '(auto / PATH)'}`);
+    if (integrityPythonPath) console.log(`  integrity python : ${integrityPythonPath}`);
     console.log(`  plugin selector  : ${PLUGIN_NAME}@${MARKETPLACE_NAME}`);
     return;
   }
-  const staged = stageLocalMarketplace(marketplaceDir, pythonPath);
+  const staged = stageLocalMarketplace(marketplaceDir, pythonPath, integrityPythonPath);
   console.log(`[sync-to-codex] staged plugin at ${staged.pluginDir}`);
   if (opts.noCli) return;
 

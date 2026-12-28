@@ -165,14 +165,19 @@ export const TOOLS = [
   },
   {
     name: 'patch_docx_block',
-    description: 'Surgically edit, update a standalone equation, insert after, or delete a single block in a local Word (.docx) file without breaking styles, headers, footers, TOC, bookmarks, or equations. Always saves a pre_ai binary snapshot first. CRITICAL: For user-requested local paragraph/formula edits ("改一下 / 修改一下 / 优化这句"), NEVER call patch_docx_block directly — use submit_revision_proposal (with body_index + base_text + proposed_text + worker_label="主对话") instead; call patch_docx_block ONLY when the user explicitly authorizes a direct overwrite.',
+    description: 'Surgically edit, update a standalone equation, insert after, or delete a single block (including lossless cell-by-cell .docx table updates via rows) in a local Word (.docx) file without breaking styles, headers, footers, TOC, bookmarks, or equations. Always saves a pre_ai binary snapshot first. CRITICAL: For user-requested local paragraph/table/formula edits ("改一下 / 修改一下 / 优化这句") or Integrity "⚡ 降重"/"⚡ 降AI" rewrites, NEVER call patch_docx_block directly — use submit_revision_proposal (with body_index + base_text + proposed_text + worker_label="主对话") instead; call patch_docx_block ONLY when the user explicitly authorizes a direct overwrite.',
     inputSchema: {
       type: 'object',
       properties: {
         file_path: { type: 'string', description: 'Path to the .docx file.' },
         body_index: { type: 'integer', description: 'Exact bodyIndex from read_docx_blocks.' },
-        op: { type: 'string', enum: ['update', 'update_math', 'insert_after', 'delete'], description: 'Operation (default: "update", or "update_math" when latex is provided without text).' },
-        text: { type: 'string', description: 'New paragraph text or Markdown pipe-table text. For .docx paragraphs with inline equations: keep unchanged original formulas as ⟦公式k⟧ with their exact original index k (NEVER renumber from 1), and write edited or newly added inline formulas directly as $...$ (auto-compiled to native Word <m:oMath> when compile_latex_math is true).' },
+        op: { type: 'string', enum: ['update', 'update_math', 'insert_after', 'delete'], description: 'Operation (default: "update", or "update_math" when latex is provided without text/rows).' },
+        text: { type: 'string', description: 'New paragraph text or Markdown pipe-table text. For .docx paragraphs or table cells with inline equations: keep unchanged original formulas as ⟦公式k⟧ with their exact original index k (cell-local starting at 1 in tables; NEVER renumber), and write edited or newly added inline formulas directly as $...$ (auto-compiled to native Word <m:oMath> when compile_latex_math is true).' },
+        rows: {
+          type: 'array',
+          description: 'Optional 2D array of cell strings (matching existing table rows x cols) for lossless .docx table updates when op="update". Untouched cells remain byte-identical; inside edited cells keep unchanged cell-local formulas as ⟦公式k⟧ and write edited/new formulas as $...$.',
+          items: { type: 'array', items: { type: 'string' } },
+        },
         latex: { type: 'string', description: 'Revised LaTeX (plain or wrapped in $$...$$ / \\[...\\]) when op="update_math" on a standalone .docx math block.' },
         compile_latex_math: { type: 'boolean', description: 'Compile inline $...$ LaTeX spans into native Word <m:oMath> during op="update" while keeping untouched ⟦公式k⟧ lossless (default: true).' },
         role: { type: 'string', enum: ['paragraph', 'h1', 'h2', 'h3', 'caption', 'list'], description: 'Optional semantic role to enforce via the selected format spec.' },
@@ -546,6 +551,21 @@ async function handleReadDocxBlocks(args = {}) {
         latex: (m && m.latex) || '',
       }));
     }
+    if (Array.isArray(blk.cellInlineMaths) && blk.cellInlineMaths.length > 0) {
+      next.cellInlineMaths = blk.cellInlineMaths.map((row) => (
+        Array.isArray(row)
+          ? row.map((cellIms) => (
+            Array.isArray(cellIms)
+              ? cellIms.map((m) => ({
+                idx: m && m.idx,
+                token: (m && m.token) || (m && m.idx ? `⟦公式${m.idx}⟧` : ''),
+                latex: (m && m.latex) || '',
+              }))
+              : []
+          ))
+          : []
+      ));
+    }
     if (blk.type === 'math') {
       next.latex = blk.latex || '';
       next.mathEditable = Boolean(blk.mathEditable);
@@ -557,6 +577,7 @@ async function handleReadDocxBlocks(args = {}) {
     path: abs,
     fileHash: parsed.fileHash,
     headerText: parsed.headerText || '',
+    plainText: parsed.plainText || '',
     totalBlocks: (parsed.blocks || []).length,
     start,
     blocks,
@@ -565,25 +586,58 @@ async function handleReadDocxBlocks(args = {}) {
   };
 }
 
+function sanitizePatchRows(rawRows) {
+  if (rawRows === undefined || rawRows === null) return undefined;
+  if (!Array.isArray(rawRows) || rawRows.length === 0 || rawRows.length > 500) {
+    throw new Error('rows 必须为 1~500 行的非空二维数组');
+  }
+  const cleanRows = [];
+  for (const r of rawRows) {
+    if (!Array.isArray(r) || r.length === 0 || r.length > 64) {
+      throw new Error('rows 每行必须为 1~64 列的非空数组');
+    }
+    const cleanRow = [];
+    for (const cell of r) {
+      if (cell === null || cell === undefined) {
+        cleanRow.push('');
+      } else if (typeof cell === 'string' || typeof cell === 'number' || typeof cell === 'boolean') {
+        const s = String(cell);
+        if (s.includes('\0') || s.length > 32768) {
+          throw new Error('表格单元格内容非法或超出长度上限');
+        }
+        cleanRow.push(s);
+      } else {
+        throw new Error('表格单元格值必须为字符串或基本类型');
+      }
+    }
+    cleanRows.push(cleanRow);
+  }
+  return cleanRows;
+}
+
 async function handlePatchDocxBlock(args = {}) {
   const paths = getDataPaths();
   const abs = assertSafeDocPath(args.file_path, paths.dataDir);
   if (!isDocxPath(abs) || !existsSync(abs)) throw new Error(`找不到目标 .docx 文件: ${abs}`);
+  const cleanRows = sanitizePatchRows(args.rows);
   const rawOp = typeof args.op === 'string' && args.op.trim() ? args.op.trim() : '';
   const hasLatexArg = typeof args.latex === 'string' && args.latex.trim().length > 0;
-  const op = rawOp || (hasLatexArg && args.text === undefined ? 'update_math' : 'update');
+  const op = rawOp || (hasLatexArg && args.text === undefined && !cleanRows ? 'update_math' : 'update');
   const compileLatexMath = op === 'update' ? args.compile_latex_math !== false : Boolean(args.compile_latex_math);
   const mathLatex = op === 'update_math' ? String(args.latex ?? args.text ?? '') : '';
   const snap = await handleCreateSnapshot({ file_path: abs, source: 'pre_ai', note: args.note || `MCP ${op} block#${args.body_index}` });
   const br = createBridge({ dataDir: paths.dataDir });
   const presetId = args.preset_id || br.loadState().lastPresetId || 'cn-thesis';
   const active = await findActiveInstance(paths.runtimePath);
+  const contentFields = op === 'update_math'
+    ? { latex: mathLatex }
+    : { ...(args.text !== undefined ? { text: args.text } : {}), ...(cleanRows ? { rows: cleanRows } : {}) };
   const payload = {
     path: abs,
     baseHash: args.expected_hash ? String(args.expected_hash).trim() : '',
     op,
     bodyIndex: Number(args.body_index),
-    ...(op === 'update_math' ? { latex: mathLatex } : { text: args.text }),
+    ...contentFields,
     ...(compileLatexMath ? { compileLatexMath: true } : {}),
     role: args.role || '',
     presetId,
@@ -604,7 +658,7 @@ async function handlePatchDocxBlock(args = {}) {
     expectedHash: payload.baseHash,
     op: payload.op,
     bodyIndex: payload.bodyIndex,
-    ...(op === 'update_math' ? { latex: mathLatex } : { text: payload.text }),
+    ...contentFields,
     ...(compileLatexMath ? { compileLatexMath: true } : {}),
     role: payload.role,
     spec: preset,
@@ -1056,7 +1110,7 @@ async function handleCodexRpcFetch(args = {}) {
     }
   };
 
-  const isSafePost = method === 'GET' || /^\/api\/(?:context|file\/save|file\/resolve|docx\/patch|docx\/latex-to-omml)(?:$|\?)/.test(safePath);
+  const isSafePost = method === 'GET' || /^\/api\/(?:context|file\/save|file\/resolve|docx\/patch|docx\/latex-to-omml|integrity\/config|integrity\/cancel)(?:$|\?)/.test(safePath);
   const isConnRefused = (err) => {
     if (!err) return false;
     if (err.code === 'ECONNREFUSED') return true;
@@ -1119,9 +1173,9 @@ export async function executeTool(name, args = {}, rpcMeta = null, opts = {}) {
 export const SERVER_INSTRUCTIONS = [
   'PaperPane (md-word-preview) provides live side-pane preview and non-destructive in-place proposal review for .md, .tex, and .docx papers.',
   'Whenever the user refers to their currently open paper, highlighted/selected text, or currently viewed/edited paragraph in PaperPane without pasting it, call get_active_context first and use the returned filePath and selectionBlock.raw / bodyIndex / anchor (or editingBlock / viewportBlock) directly when calling submit_revision_proposal.',
-  'MANDATORY rule for BOTH the Main Agent (主对话) and subagents: whenever the user requests local paragraph/figure edits ("改一下/优化这句/先改一下看看") while PaperPane is open, ALWAYS use submit_revision_proposal(worker_label="主对话" from the main chat, with clear rationale and base_text + proposed_text) — NEVER directly overwrite the source file or call patch_docx_block directly.',
+  'MANDATORY rule for BOTH the Main Agent (主对话) and subagents: whenever the user requests local paragraph/table/figure edits ("改一下/优化这句/先改一下看看") or dispatches an Integrity "⚡ 降重"/"⚡ 降AI" rewrite while PaperPane is open, ALWAYS use submit_revision_proposal(worker_label="主对话" from the main chat, with clear rationale and base_text + proposed_text) — NEVER directly overwrite the source file or call patch_docx_block directly.',
   'Pre-existing tags are NOT required: anchor is auto-computed from base_text for .md/.tex blocks, and body_index targets .docx blocks directly.',
-  'CRITICAL FOR .docx EQUATIONS: for .docx paragraphs with inline equations, keep unchanged original formulas as ⟦公式k⟧ (preserving each exact original index k from base_text — never renumber from 1), and write edited or newly added inline formulas directly as $...$; for standalone .docx math blocks (type="math", mathEditable=true), submit revised LaTeX or $$...$$ — PaperPane renders visual formula Diff cards in the sidebar and converts accepted $...$ / $$...$$ into native Word <m:oMath> in-place without recompiling .docx.',
+  'CRITICAL FOR .docx EQUATIONS & TABLES: for .docx paragraphs and table cells with inline equations, keep unchanged original formulas as ⟦公式k⟧ (preserving each exact original index k — cell-local starting at 1 inside tables — never renumber from 1), and write edited or newly added inline formulas directly as $...$; for standalone .docx math blocks (type="math", mathEditable=true), submit revised LaTeX or $$...$$ — PaperPane renders visual formula Diff cards in the sidebar and converts accepted $...$ / $$...$$ into native Word <m:oMath> in-place without recompiling .docx. When explicitly authorized to patch a .docx table directly via patch_docx_block, pass the 2D rows string array so untouched cells stay byte-identical.',
   'Only overwrite the source file directly when the user explicitly requests direct writes, large new drafts, or full-document rewrites — call create_snapshot(file_path, source="pre_ai") beforehand, and ALWAYS call clear_stale_proposals(file_path) afterwards to clear outdated pending proposals and orphan tags from the running sidebar.',
 ].join(' ');
 

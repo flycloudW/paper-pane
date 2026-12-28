@@ -13,10 +13,15 @@
     "paper-pane",
     "word",
     "docx",
+    "docx-table",
+    "equations",
     "markdown",
     "latex",
     "thesis",
     "academic-writing",
+    "plagiarism",
+    "aigc",
+    "offline",
     "mcp-app",
     "review",
     "diff"
@@ -26,7 +31,7 @@
   "interface": {
     "displayName": "PaperPane",
     "shortDescription": "Native Word / MD / LaTeX paper editor & AI review workbench",
-    "longDescription": "Open .docx, .md, and .tex papers natively inside Codex Desktop with WYSIWYG format-locked editing, OOXML surgical Word patching, offline MathML/KaTeX equations, live context sync, and 1-click subagent dispatch with inline red/green Diff approval cards.",
+    "longDescription": "Open .docx, .md, and .tex papers natively inside Codex Desktop with WYSIWYG format-locked editing, lossless OOXML Word paragraph/table/formula patching (cell-local equation preservation & inline LaTeX-to-OMML), 100% offline local plagiarism & bilingual AIGC integrity checking with one-click rewrite dispatch, live context sync, and 1-to-1 subagent inline red/green Diff approval cards.",
     "developerName": "flycloudW",
     "category": "Productivity",
     "capabilities": [
@@ -39,9 +44,9 @@
     "composerIcon": "./assets/logo.svg",
     "logo": "./assets/logo.svg",
     "defaultPrompt": [
-      "在 PaperPane 原生工作台中打开当前论文 .docx / .md / .tex 并开启审阅",
-      "读取当前章节待修改段落与插图队列，派发 1-to-1 子代理提交段内 Diff 提案",
-      "检查并修复当前论文格式与失效提案锚点"
+      "在 PaperPane 原生工作台中打开当前论文 .docx / .md / .tex，进行无损表格/公式编辑与审阅",
+      "读取当前章节待修改队列或本地查重/AIGC 命中段落，通过段内 Diff 提案进行无损降重、降AI与并发改稿",
+      "检查并修复当前论文格式规范与失效提案锚点"
     ],
     "brandColor": "#2563EB"
   }

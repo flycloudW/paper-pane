@@ -23,7 +23,7 @@ const WATCHED_CORE_LIB_FILES = [
   'env.mjs', 'bridge.mjs', 'figure-tags.mjs', 'block-tags.mjs', 'bookmarks.mjs',
   'proposals.mjs', 'proposal-cli.mjs', 'history.mjs', 'runtime-registry.mjs', 'agent-models.mjs',
   'asset-manifest.mjs', 'path-guard.mjs', 'active-context.mjs', 'http-helpers.mjs',
-  'hot-reload.mjs', 'agy-agent-api.mjs',
+  'hot-reload.mjs', 'agy-agent-api.mjs', 'integrity-manager.mjs',
 ];
 
 const hotReloadEnabled = process.env.MD_WORD_PREVIEW_NO_MCP_HOT_RELOAD !== '1';

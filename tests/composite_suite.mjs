@@ -1905,6 +1905,8 @@ async function testCodexMcpAppsAndPluginBundle(root) {
     assert.ok(threadTool.inputSchema.properties.file_path, 'paperpane_thread_editor must declare optional file_path');
     const rpcTool = tools.find((t) => t.name === 'paperpane_rpc_fetch');
     assert.deepEqual(rpcTool._meta.ui.visibility, ['app']);
+    const patchDocxTool = tools.find((t) => t.name === 'patch_docx_block');
+    assert.equal(patchDocxTool?.inputSchema?.properties?.rows?.type, 'array', 'patch_docx_block must declare rows 2D array');
 
     const resources = msgs.find((m) => m.id === 3).result.resources;
     assert.equal(resources.length, 3, `Expected 3 UI resources, got ${resources.length}`);
@@ -1922,15 +1924,16 @@ async function testCodexMcpAppsAndPluginBundle(root) {
     assert.ok(!/<script\b[^>]*\bsrc=["']https?:\/\//i.test(readRes.text), 'Single-file Codex MCP App must contain zero external http(s) <script> tags');
     assert.ok(!/<link\s+rel=["']stylesheet["']/i.test(readRes.text), 'All stylesheets must be inlined in single-file MCP App');
     assert.ok(!/<link\b[^>]*\bhref=["']https?:\/\//i.test(readRes.text), 'Single-file Codex MCP App must contain zero external http(s) <link> tags');
-    for (const parityId of ['welcomeLead', 'btnWelcomePaste', 'btnNativeFilePick', 'nativeFilePickerInput', 'fileQuickRoots']) {
+    for (const parityId of ['welcomeLead', 'btnWelcomePaste', 'btnNativeFilePick', 'nativeFilePickerInput', 'fileQuickRoots', 'btnIntegrity']) {
       assert.ok(readRes.text.includes(`id="${parityId}"`), `Single-file Codex MCP App HTML missing id="${parityId}"`);
     }
-    for (const modName of ['cross-refs.js', 'paper-blocks.js', 'paper-editor-ui.js', 'host-context.js', 'session-state.js', 'agent-models-ui.js']) {
+    for (const modName of ['cross-refs.js', 'paper-blocks.js', 'paper-editor-ui.js', 'host-context.js', 'session-state.js', 'agent-models-ui.js', 'integrity-panel.js', 'python-env-ui.js']) {
       assert.ok(readRes.text.includes(`data-inlined="/${modName}"`), `Single-file Codex MCP App HTML missing inlined /${modName}`);
     }
+    assert.ok(readRes.text.includes('data-inlined="/integrity-panel.css"'), 'Codex MCP App HTML must inline /integrity-panel.css');
     const scriptBlocks = [...readRes.text.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/gi)];
     assert.ok(scriptBlocks.length >= 16, `Expected >=16 inlined scripts, got ${scriptBlocks.length}`);
-    new Function(scriptBlocks[0][1]);
+    for (const sb of scriptBlocks) new Function(sb[1]);
     assert.ok(scriptBlocks[0][1].includes('paperpane_rpc_fetch') && scriptBlocks[0][1].includes('/[\\\\/]/'));
     assert.ok(scriptBlocks[0][1].includes('docKind') && scriptBlocks[0][1].includes('selectionBlock'), 'Codex preload updateModelContext must forward docKind & selectionBlock');
     assert.ok(scriptBlocks[0][1].includes("version: '2.4.4'"), 'Codex MCP App ui/initialize appInfo.version must be 2.4.4');
@@ -1974,6 +1977,60 @@ async function testCodexMcpAppsAndPluginBundle(root) {
     assert.ok(Array.isArray(bootJson.presets) && bootJson.presets.length > 0);
     assert.equal(msgs.find((m) => m.id === 8).result.isError, true, 'Cross-origin //evil path must be rejected');
     assert.equal(msgs.find((m) => m.id === 9).result.isError, true, 'Non-API /index.html path must be rejected');
+
+    // 2b. Codex RPC /api/integrity/config + /api/docx/patch + MCP read_docx_blocks & patch_docx_block rows support
+    const intCfgOut = await runMcpRaw(dataDir, [
+      JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'paperpane_rpc_fetch', arguments: { method: 'POST', path: '/api/integrity/config', body: JSON.stringify({ plagSensitivity: 'strict', includeTables: true }) } } }) + '\n',
+      JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'paperpane_rpc_fetch', arguments: { method: 'GET', path: '/api/integrity/config' } } }) + '\n',
+    ], { MD_WORD_PREVIEW_MCP_APPS: '1', MD_WORD_PREVIEW_PORT: String(srv.port) });
+    assert.equal(intCfgOut.code, 0, intCfgOut.stderr);
+    const intMsgs = intCfgOut.stdout.trim().split(/\r?\n/).map((l) => JSON.parse(l));
+    const intPost = intMsgs.find((m) => m.id === 1).result;
+    const intGet = intMsgs.find((m) => m.id === 2).result;
+    assert.equal(intPost.isError, false, JSON.stringify(intPost));
+    assert.equal(intPost.structuredContent.status, 200);
+    assert.equal(JSON.parse(intGet.structuredContent.bodyText).config.plagSensitivity, 'strict');
+
+    const codexCaps = detectCapabilities();
+    if (codexCaps.python && codexCaps.lxml) {
+      const py = detectPython();
+      const codexTblDocx = join(workDir, 'codex_tbl_rpc.docx');
+      const mkTbl = [
+        'import sys, zipfile',
+        'W="http://schemas.openxmlformats.org/wordprocessingml/2006/main"; M="http://schemas.openxmlformats.org/officeDocument/2006/math"',
+        'om = "<m:oMath><m:sSub><m:e><m:r><m:t>λ</m:t></m:r></m:e><m:sub><m:r><m:t>0</m:t></m:r></m:sub></m:sSub></m:oMath>"',
+        'doc = (f\'<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="{W}" xmlns:m="{M}"><w:body>\'',
+        ' f\'<w:tbl><w:tr><w:tc><w:p><w:r><w:t>符号</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>数值</w:t></w:r></w:p></w:tc></w:tr>\'',
+        ' f\'<w:tr><w:tc><w:p>{om}</w:p></w:tc><w:tc><w:p><w:r><w:t>0.5</w:t></w:r></w:p></w:tc></w:tr></w:tbl><w:sectPr/></w:body></w:document>\')',
+        'with zipfile.ZipFile(sys.argv[1], "w") as z:',
+        ' z.writestr("[Content_Types].xml", \'<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>\')',
+        ' z.writestr("_rels/.rels", \'<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>\')',
+        ' z.writestr("word/document.xml", doc)',
+      ].join('\n');
+      assert.equal(spawnSync(py.command, [...py.prefixArgs, '-c', mkTbl, codexTblDocx], { encoding: 'utf8', windowsHide: true }).status, 0);
+
+      const tblRpcOut = await runMcpRaw(dataDir, [
+        JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'read_docx_blocks', arguments: { file_path: codexTblDocx } } }) + '\n',
+        JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'patch_docx_block', arguments: { file_path: codexTblDocx, body_index: 0, op: 'update', rows: [['符号', '数值'], ['⟦公式1⟧', '新值 $x^2$']] } } }) + '\n',
+        JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'paperpane_rpc_fetch', arguments: { method: 'POST', path: '/api/docx/patch', body: JSON.stringify({ path: codexTblDocx, op: 'update', bodyIndex: 0, rows: [['符号', '数值'], ['⟦公式1⟧', 'RPC更新']] }) } } }) + '\n',
+      ], { MD_WORD_PREVIEW_MCP_APPS: '1', MD_WORD_PREVIEW_PORT: String(srv.port) });
+      assert.equal(tblRpcOut.code, 0, tblRpcOut.stderr);
+      const tMsgs = tblRpcOut.stdout.trim().split(/\r?\n/).map((l) => JSON.parse(l));
+      const readTbl = JSON.parse(tMsgs.find((m) => m.id === 1).result.content[0].text);
+      assert.equal(readTbl.ok, true);
+      assert.ok(typeof readTbl.plainText === 'string' && readTbl.plainText.includes('0.5'), JSON.stringify(readTbl));
+      const cIm = readTbl.blocks[0].cellInlineMaths?.[1]?.[0]?.[0];
+      assert.ok(cIm && cIm.token === '⟦公式1⟧' && !('mathml' in cIm), JSON.stringify(readTbl.blocks[0].cellInlineMaths));
+      const patchRowsRes = JSON.parse(tMsgs.find((m) => m.id === 2).result.content[0].text);
+      assert.equal(patchRowsRes.ok, true, JSON.stringify(patchRowsRes));
+      const rpcPatchRes = tMsgs.find((m) => m.id === 3).result;
+      assert.equal(rpcPatchRes.isError, false, JSON.stringify(rpcPatchRes));
+      assert.equal(rpcPatchRes.structuredContent.status, 200);
+      const rpcPatchBody = JSON.parse(rpcPatchRes.structuredContent.bodyText);
+      assert.equal(rpcPatchBody.ok, true);
+      assert.equal(rpcPatchBody.docx.blocks[0].rows[1][1], 'RPC更新');
+      assert.equal(rpcPatchBody.docx.blocks[0].cellInlineMaths[1][0].length, 1);
+    }
 
     // 3. TOML deduper unit check (preserves [[array]], multiline strings, strips quoted/commented legacy blocks)
     const { stripLegacyMcpTomlSections } = await import('../adapters/codex-plugin/sync-to-codex.mjs');
