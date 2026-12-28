@@ -35,6 +35,7 @@ from docx_math import (
     _SAFE_W_RPR_CHILDREN, _STDERR_PATH_RES, _combine_omaths, _finalize_omml_result,
     _find_office_mml2omml_xsl, _find_pandoc_exe, _has_top_level_line_break,
     _is_forbidden_xml_node, _join_latex_parts, _latex_from_text, _latex_to_omml_pandoc,
+    _latex_to_omml_pandoc_mathml,
     _mathml_to_omml_builtin, _mathml_to_omml_office_xsl, _mml_append_to, _mml_mk_run,
     _omml_children_latex, _omml_children_mml, _omml_d_to_latex, _omml_func_to_latex,
     _omml_nary_to_latex, _omml_node_to_latex, _omml_node_to_mml, _omml_to_latex,
@@ -68,6 +69,7 @@ def latex_to_omml(latex: str, display: bool = False, mathml_fallback: str = "") 
         find_pandoc_exe=_find_pandoc_exe,
         find_office_xsl=_find_office_mml2omml_xsl,
         latex_to_omml_pandoc=_latex_to_omml_pandoc,
+        latex_to_omml_pandoc_mathml=_latex_to_omml_pandoc_mathml,
         mathml_to_omml_office_xsl=_mathml_to_omml_office_xsl,
         mathml_to_omml_builtin=_mathml_to_omml_builtin,
     )

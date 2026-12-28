@@ -666,11 +666,68 @@ def _finalize_omml_result(om, latex_clean: str, display: bool, engine: str) -> d
     }
 
 
-def _latex_to_omml_pandoc(latex_clean: str, display: bool, pandoc_exe: str) -> dict:
+_PANDOC_MATH_BLOCK_RE = re.compile(r"<math\b[^>]*>[\s\S]*?</math>", re.I)
+_PANDOC_WRAPPER_TAG_RE = re.compile(r"</?(?:p|span|div|br)\b[^>]*>", re.I)
+
+
+def _wrap_pandoc_latex(latex_clean: str, display: bool) -> str:
     pandoc_latex = latex_clean
     if display and _has_top_level_line_break(latex_clean):
         pandoc_latex = f"\\begin{{aligned}}\n{latex_clean}\n\\end{{aligned}}"
-    tex_src = f"$$\n{pandoc_latex}\n$$\n" if display else f"${pandoc_latex}$\n"
+    return f"$$\n{pandoc_latex}\n$$\n" if display else f"${pandoc_latex}$\n"
+
+
+def _latex_to_omml_pandoc_mathml(latex_clean: str, display: bool, pandoc_exe: str) -> dict:
+    tex_src = _wrap_pandoc_latex(latex_clean, display)
+    with tempfile.TemporaryDirectory(prefix="pp_omml_") as td:
+        run_kw = {
+            "input": tex_src.encode("utf-8"),
+            "cwd": td,
+            "capture_output": True,
+            "timeout": 10,
+            "shell": False,
+        }
+        if os.name == "nt" and hasattr(subprocess, "CREATE_NO_WINDOW"):
+            run_kw["creationflags"] = subprocess.CREATE_NO_WINDOW
+        proc = subprocess.run(
+            [pandoc_exe, "--sandbox", "--from=latex", "--to=html5", "--mathml"],
+            **run_kw,
+        )
+        stderr_raw = (proc.stderr or b"").decode("utf-8", errors="replace").strip()
+        stderr_safe = _sanitize_pandoc_stderr(stderr_raw, td)
+        stdout_bytes = proc.stdout or b""
+    if "Could not load include file" in stderr_raw or "Could not fetch resource" in stderr_raw:
+        raise _SecurityBlockedError(f"Pandoc 沙箱已拦截外部文件或资源访问: {stderr_safe}")
+    if proc.returncode != 0:
+        detail = stderr_safe or f"退出码 {proc.returncode}"
+        raise ValueError(f"Pandoc MathML 解析 LaTeX 失败: {detail}")
+    if len(stdout_bytes) > MAX_EXTRA_OMML_BYTES * 4:
+        raise _SecurityBlockedError("Pandoc MathML 输出体积超过安全上限（已拦截）")
+    stdout_raw = stdout_bytes.decode("utf-8", errors="replace")
+    math_blocks = _PANDOC_MATH_BLOCK_RE.findall(stdout_raw)
+    stripped_outer = _PANDOC_MATH_BLOCK_RE.sub("", stdout_raw)
+    stripped_outer = _PANDOC_WRAPPER_TAG_RE.sub("", stripped_outer)
+    stripped_outer = stripped_outer.strip(" \t\r\n\u00a0\u200b\u200c\u200d\u2060\ufeff")
+    if stripped_outer:
+        raise _SecurityBlockedError("Pandoc MathML 输出包含脱离数学模式的非公式文本（已拦截）")
+    if not math_blocks:
+        detail = stderr_safe or "未生成有效 <math> 节点"
+        raise ValueError(f"Pandoc MathML 未能将 LaTeX 转为 Word 公式: {detail}")
+    oms = []
+    for mml_chunk in math_blocks:
+        mml_root = _parse_safe_mathml_root(mml_chunk)
+        om = etree.Element(f"{M}oMath", nsmap={"m": M_NS, "w": W_NS})
+        _mml_append_to(om, mml_root, 0)
+        if len(om) > 0:
+            oms.append(om)
+    if not oms:
+        detail = stderr_safe or "MathML 转换结果为空"
+        raise ValueError(f"Pandoc MathML 未能将 LaTeX 转为 Word 公式: {detail}")
+    return _finalize_omml_result(_combine_omaths(oms), latex_clean, display, "pandoc_mathml")
+
+
+def _latex_to_omml_pandoc(latex_clean: str, display: bool, pandoc_exe: str) -> dict:
+    tex_src = _wrap_pandoc_latex(latex_clean, display)
     with tempfile.TemporaryDirectory(prefix="pp_omml_") as td:
         out_docx = os.path.join(td, "formula.docx")
         run_kw = {
@@ -688,11 +745,11 @@ def _latex_to_omml_pandoc(latex_clean: str, display: bool, pandoc_exe: str) -> d
         )
         stderr_raw = (proc.stderr or b"").decode("utf-8", errors="replace").strip()
         stderr_safe = _sanitize_pandoc_stderr(stderr_raw, td)
+        if "Could not load include file" in stderr_raw or "Could not fetch resource" in stderr_raw:
+            raise _SecurityBlockedError(f"Pandoc 沙箱已拦截外部文件或资源访问: {stderr_safe}")
         if proc.returncode != 0 or not os.path.isfile(out_docx):
             detail = stderr_safe or f"退出码 {proc.returncode}"
             raise ValueError(f"Pandoc 解析 LaTeX 失败: {detail}")
-        if "Could not load include file" in stderr_raw or "Could not fetch resource" in stderr_raw:
-            raise _SecurityBlockedError(f"Pandoc 沙箱已拦截外部文件或资源访问: {stderr_safe}")
         with zipfile.ZipFile(out_docx, "r") as zin:
             if "word/document.xml" not in zin.namelist():
                 raise ValueError("Pandoc 输出缺少 word/document.xml")
@@ -975,6 +1032,7 @@ def _mathml_to_omml_office_xsl(mathml_fallback: str, latex_clean: str, display: 
 def latex_to_omml(
     latex: str, display: bool = False, mathml_fallback: str = "", *,
     find_pandoc_exe=None, find_office_xsl=None, latex_to_omml_pandoc=None,
+    latex_to_omml_pandoc_mathml=None,
     mathml_to_omml_office_xsl=None, mathml_to_omml_builtin=None,
 ) -> dict:
     if not isinstance(latex, str):
@@ -992,6 +1050,9 @@ def latex_to_omml(
     pandoc_finder = find_pandoc_exe if find_pandoc_exe is not None else _find_pandoc_exe
     xsl_finder = find_office_xsl if find_office_xsl is not None else _find_office_mml2omml_xsl
     pandoc_runner = latex_to_omml_pandoc if latex_to_omml_pandoc is not None else _latex_to_omml_pandoc
+    pandoc_mathml_runner = (
+        latex_to_omml_pandoc_mathml if latex_to_omml_pandoc_mathml is not None else _latex_to_omml_pandoc_mathml
+    )
     xsl_runner = mathml_to_omml_office_xsl if mathml_to_omml_office_xsl is not None else _mathml_to_omml_office_xsl
     builtin_runner = mathml_to_omml_builtin if mathml_to_omml_builtin is not None else _mathml_to_omml_builtin
     pandoc_exe = pandoc_finder()
@@ -1005,6 +1066,15 @@ def latex_to_omml(
             pandoc_err = "Pandoc 转换超时（>10s）"
         except Exception as exc:
             pandoc_err = str(exc)
+            if "could not find data file" in pandoc_err.lower():
+                try:
+                    return pandoc_mathml_runner(latex_clean, bool(display), pandoc_exe)
+                except _SecurityBlockedError:
+                    raise
+                except subprocess.TimeoutExpired:
+                    pandoc_err = "Pandoc MathML 转换超时（>10s）"
+                except Exception as exc2:
+                    pandoc_err = f"{pandoc_err}；Pandoc MathML 回退失败: {exc2}"
 
     fallback_errs = []
     if mml_str.strip():
